@@ -68,3 +68,5 @@ pnpm check   # prettier --check + vitest run --coverage (95% threshold)
 ## License
 
 MIT — see [`LICENSE`](LICENSE). Model weights carry their own upstream licenses (see [`SKILL.md`](SKILL.md)).
+
+The [E-chan](https://github.com/shino369/echan#license) artwork, banner, animation and demo video are excluded from the MIT license. © shino369. All rights reserved.

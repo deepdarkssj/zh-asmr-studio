@@ -19,6 +19,9 @@
         ><img src="cat.svg" width="44" height="44" alt="" />japanese-tts-asmr</a
       >
       <nav aria-label="プロジェクト">
+        <button id="toggle-echan" type="button" aria-pressed="true" aria-controls="echan" hidden>
+          エーちゃん
+        </button>
         <a href="https://github.com/shino369/japanese-tts-asmr/blob/main/SKILL.md">Skill guide</a>
         <a class="github" href="https://github.com/shino369/japanese-tts-asmr"
           >GitHub <span aria-hidden="true">↗</span></a
@@ -85,6 +88,13 @@
         </div>
       </section>
     </main>
+    <picture>
+      <source
+        media="(min-width: 1100px) and (prefers-reduced-motion: no-preference)"
+        srcset="echan.webp"
+      />
+      <img id="echan" width="240" height="320" src="cat.svg" alt="" />
+    </picture>
     <footer>
       <span>Made by <a href="https://github.com/shino369">shino369</a></span>
       <a href="https://github.com/shino369/japanese-tts-asmr/blob/main/README.ja.md"

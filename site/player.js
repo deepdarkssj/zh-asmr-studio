@@ -1,4 +1,12 @@
 const video = document.querySelector('video');
+const companion = document.querySelector('#echan');
+const toggle = document.querySelector('#toggle-echan');
+toggle.hidden = false;
+toggle.addEventListener('click', () => {
+  companion.hidden = !companion.hidden;
+  toggle.setAttribute('aria-pressed', String(!companion.hidden));
+});
+
 const chapters = document.querySelector('.chapters');
 const buttons = [...chapters.querySelectorAll('button')];
 

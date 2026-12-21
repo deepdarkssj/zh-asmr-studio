@@ -68,3 +68,5 @@ pnpm check   # prettier --check + vitest run --coverage（95% しきい値）
 ## ライセンス
 
 MIT（[`LICENSE`](LICENSE)）。各モデルウェイトのライセンスは配布元に従います（[`SKILL.md`](SKILL.md) を参照）。
+
+[エーちゃん](https://github.com/shino369/echan#license)のイラスト、バナー、アニメーション、デモ動画は MIT ライセンスの対象外です。© shino369. All rights reserved.
