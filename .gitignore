@@ -1,0 +1,13 @@
+node_modules/
+coverage/
+.DS_Store
+Thumbs.db
+work/
+*.wav
+*.mp3
+*.flac
+*.mp4
+*.gguf
+.env*
+*.key
+*.pem
