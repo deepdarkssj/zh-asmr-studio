@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#201d40" />
+    <title>三日月ねこ · Japanese TTS &amp; ASMR</title>
+    <meta
+      name="description"
+      content="Listen to a 23-second Japanese story with three vocal styles, synthesized locally with Irodori-TTS v5 and japanese-tts-asmr."
+    />
+    <link rel="icon" href="cat.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="player.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a href="./" class="brand"
+        ><img src="cat.svg" width="44" height="44" alt="" />japanese-tts-asmr</a
+      >
+      <nav aria-label="プロジェクト">
+        <a href="https://github.com/shino369/japanese-tts-asmr/blob/main/SKILL.md">Skill guide</a>
+        <a class="github" href="https://github.com/shino369/japanese-tts-asmr"
+          >GitHub <span aria-hidden="true">↗</span></a
+        >
+      </nav>
+    </header>
+    <main>
+      <section class="story" aria-labelledby="title">
+        <div class="intro">
+          <div class="kicker" lang="en">
+            <i aria-hidden="true">✦</i> Irodori-TTS v5 &nbsp; / &nbsp; Voice demo
+          </div>
+          <h1 id="title">三日月<span>ねこ</span></h1>
+          <p lang="en" class="subtitle">The Crescent Cat</p>
+          <p class="description">
+            明るい「おかえり」から、小さな声のおやすみまで。<br />ひとつの声で読む、23秒のおやすみの物語。
+          </p>
+        </div>
+        <figure>
+          <video
+            controls
+            playsinline
+            preload="metadata"
+            poster="poster.webp"
+            src="moon-cat.mp4"
+            width="1440"
+            height="1080"
+            aria-label="三日月ねこ 日本語合成音声デモ"
+          >
+            <track kind="captions" src="ja.vtt" srclang="ja" label="日本語" default />
+            <track kind="subtitles" src="en.vtt" srclang="en" label="English" />
+          </video>
+          <figcaption>
+            <span>AI voice · 48 kHz</span
+            ><a href="https://github.com/shino369/japanese-tts-asmr/releases/tag/demo-v1"
+              >MP4 <span aria-hidden="true">↗</span></a
+            >
+          </figcaption>
+        </figure>
+        <div class="chapters" aria-label="声のスタイルを選んで再生" role="group" hidden>
+          <button type="button" data-start="0">
+            <span>おかえり</span><small lang="en">Bright</small><time datetime="PT0S">0:00</time>
+          </button>
+          <button type="button" data-start="7.91">
+            <span>三日月のひみつ</span><small lang="en">Soft</small
+            ><time datetime="PT8S">0:08</time>
+          </button>
+          <button type="button" data-start="15">
+            <span>おやすみ</span><small lang="en">Whisper</small><time datetime="PT15S">0:15</time>
+          </button>
+        </div>
+      </section>
+      <section class="install" aria-labelledby="install">
+        <div>
+          <h2 id="install">Japanese TTS &amp; ASMR</h2>
+          <p lang="en">
+            An Agent Skill and four Node.js tools for local speech synthesis, take checks and WAV
+            mastering.
+          </p>
+        </div>
+        <div class="command">
+          <code>npx skills add shino369/japanese-tts-asmr</code>
+          <button type="button" id="copy" aria-live="polite" hidden>Copy</button>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <span>Made by <a href="https://github.com/shino369">shino369</a></span>
+      <a href="https://github.com/shino369/japanese-tts-asmr/blob/main/README.ja.md"
+        >日本語の使い方 ↗</a
+      >
+    </footer>
+  </body>
+</html>

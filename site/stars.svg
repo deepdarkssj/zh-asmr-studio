@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="720" viewBox="0 0 960 720">
+  <g fill="#ffe3b4" opacity=".5">
+    <defs><path id="star" d="M0-7Q1-1 6 0 1 1 0 7-1 1-6 0-1-1 0-7"/></defs>
+    <use href="#star" x="275" y="132"/><use href="#star" x="390" y="668"/><use href="#star" x="871" y="342"/>
+    <g opacity=".6"><circle cx="67" cy="135" r="2"/><circle cx="265" cy="384" r="1.5"/><circle cx="552" cy="168" r="2"/><circle cx="621" cy="658" r="2"/><circle cx="936" cy="190" r="1.7"/><circle cx="814" cy="612" r="1.6"/></g>
+  </g>
+  <g fill="#e0c9ff" opacity=".55"><circle cx="7" cy="364" r="1.8"/><circle cx="242" cy="115" r="1.6"/><circle cx="300" cy="503" r="2"/><circle cx="26" cy="49" r="1"/><circle cx="793" cy="105" r="1.5"/><circle cx="420" cy="335" r="1.5"/></g>
+</svg>

@@ -4,7 +4,7 @@
 
 # japanese-tts-asmr
 
-[English](README.md)
+[English](README.md) · [23秒の音声デモ「三日月ねこ」を再生](https://shino369.github.io/japanese-tts-asmr/)
 
 [speech.cpp](https://github.com/nyosegawa/speech.cpp) および [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って、**ローカル環境で日本語音声合成・キャラクターセリフ・朗読・囁き ASMR を高品質に制作するための Agent Skill ＆ 依存ゼロ Node.js CLI ツールキット**です。
 
