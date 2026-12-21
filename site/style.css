@@ -1,0 +1,404 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: dark;
+  --cream: #fff5eb;
+  --muted: #d3cce9;
+  --gold: #ffdc9a;
+  --pink: #ffbad4;
+  --line: #d2c5ff33;
+  font:
+    16px/1.6 'Yu Gothic UI',
+    'Hiragino Maru Gothic ProN',
+    'Meiryo',
+    system-ui,
+    sans-serif;
+  color: var(--cream);
+  background: #1b1937;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    url('stars.svg') center top / 960px auto repeat,
+    radial-gradient(ellipse at 75% 32%, #7562ac55, transparent 49%),
+    radial-gradient(ellipse at 8% 45%, #71457044, transparent 48%),
+    linear-gradient(166deg, #201c41, #292547 54%, #171630);
+}
+header,
+main,
+footer {
+  width: min(1136px, 88%);
+  margin: auto;
+}
+header,
+nav,
+.brand,
+figcaption,
+.command,
+footer,
+.install {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+header {
+  padding: 30px 0 24px;
+}
+a {
+  text-decoration: none;
+  color: inherit;
+}
+a:hover {
+  color: var(--gold);
+}
+a:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 4px;
+}
+.brand {
+  font:
+    800 21px system-ui,
+    sans-serif;
+  letter-spacing: -0.04em;
+  gap: 10px;
+}
+nav {
+  font-weight: 600;
+  font-size: 15px;
+  gap: 28px;
+}
+.github {
+  border: 1px solid #dbccf473;
+  border-radius: 30px;
+  padding: 7px 19px;
+}
+.github span {
+  margin-left: 5px;
+  color: var(--pink);
+}
+.story {
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  grid-template-areas: 'intro player' 'chapters player';
+  column-gap: 7%;
+  align-items: center;
+  padding: clamp(40px, 6vw, 88px) 0;
+}
+.intro {
+  grid-area: intro;
+  align-self: end;
+}
+.kicker,
+.subtitle,
+figcaption,
+time,
+small {
+  font-family: system-ui, sans-serif;
+}
+.kicker {
+  color: var(--pink);
+  font-size: 0.77rem;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.kicker i {
+  font-style: normal;
+  color: var(--gold);
+  margin-right: 7px;
+  font-size: 18px;
+}
+h1 {
+  margin: 15px 0 0;
+  font-size: clamp(44px, 5vw, 72px);
+  letter-spacing: 0.03em;
+  font-weight: 900;
+  line-height: 1.25;
+}
+h1 span {
+  color: var(--gold);
+}
+p {
+  margin: 0;
+}
+.subtitle {
+  font-size: 1.15rem;
+  letter-spacing: 0.12em;
+  color: var(--gold);
+  margin-top: 5px;
+}
+.description {
+  font-size: clamp(14px, 1.14vw, 16px);
+  line-height: 2;
+  color: var(--muted);
+  margin: 22px 0 26px;
+}
+figure {
+  grid-area: player;
+  margin: 0;
+  min-width: 0;
+  padding: 10px 10px 0;
+  border: 1px solid #ffdcf066;
+  background: linear-gradient(145deg, #ffd7ec33, #d1c3ff1a 50%, #b3b0f52b);
+  box-shadow: 0 26px 57px #0f0c2f5e;
+  border-radius: 30px;
+}
+video {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 21px;
+  background: #211f40;
+}
+figcaption {
+  padding: 12px 12px 14px;
+  font-size: 0.82rem;
+  color: #e5ddfc;
+  letter-spacing: 0.04em;
+}
+figcaption a {
+  font-weight: 650;
+}
+.chapters {
+  grid-area: chapters;
+  align-self: start;
+}
+button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  background: none;
+}
+.chapters button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  font-weight: 650;
+  text-align: left;
+}
+.chapters button::before {
+  content: '';
+  width: 29px;
+  height: 29px;
+  border-radius: 50%;
+  background: #f5e7ff21 url('play.svg') center/13px no-repeat;
+  margin-right: 4px;
+}
+.chapters button[aria-current='true'] {
+  background: #ffbbdc1c;
+  border-color: #ffc4df5c;
+}
+.chapters button[aria-current='true']::before {
+  background-color: var(--pink);
+}
+.chapters button:hover {
+  background: #fff2;
+}
+.chapters button:not([aria-current='true'])::before {
+  filter: brightness(3.5);
+}
+small,
+time {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.install {
+  background: #15132d70;
+  border: 1px solid var(--line);
+  padding: 30px 36px;
+  border-radius: 24px;
+  gap: 34px;
+}
+h2 {
+  margin: 0 0 5px;
+  font:
+    750 21px system-ui,
+    sans-serif;
+}
+.install p,
+footer {
+  font-size: 0.91rem;
+  color: var(--muted);
+}
+.install p {
+  max-width: 53ch;
+}
+.command {
+  background: #13122c;
+  padding: 12px 14px 12px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+}
+code {
+  font:
+    14px/1.7 Consolas,
+    monospace;
+  color: #f9dafa;
+  white-space: nowrap;
+}
+#copy {
+  background: #d8c6fc;
+  color: #282143;
+  border-radius: 9px;
+  font:
+    700 14px system-ui,
+    sans-serif;
+  padding: 9px 14px;
+}
+#copy:hover {
+  background: var(--pink);
+}
+footer {
+  padding: 28px 0 42px;
+}
+@media (max-width: 1050px) {
+  .story {
+    column-gap: 4%;
+    grid-template-columns: 43fr 57fr;
+  }
+  .install {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 20px;
+  }
+  .install p {
+    max-width: none;
+  }
+}
+@media (max-width: 840px) {
+  main,
+  header,
+  footer {
+    width: min(90%, 620px);
+  }
+  .story {
+    grid-template-areas: 'intro' 'player' 'chapters';
+    grid-template-columns: 100%;
+    padding: 25px 0 32px;
+    row-gap: 18px;
+  }
+  .intro {
+    text-align: center;
+  }
+  .description {
+    margin: 12px auto 4px;
+    font-size: 14px;
+  }
+  .subtitle {
+    font-size: 15px;
+  }
+  header {
+    padding: 18px 0 12px;
+  }
+  h1 {
+    margin-top: 8px;
+  }
+  nav a:first-of-type {
+    display: none;
+  }
+  .brand {
+    font-size: 16px;
+    gap: 5px;
+  }
+  .brand img {
+    width: 32px;
+    height: 32px;
+  }
+  .github {
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+  .install {
+    padding: 21px;
+  }
+  code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+  }
+  .command {
+    padding: 10px;
+    gap: 8px;
+  }
+  .chapters button {
+    padding: 9px;
+    font-size: 15px;
+  }
+  .kicker {
+    font-size: 10px;
+  }
+  footer {
+    font-size: 13px;
+  }
+}
+@media (max-width: 365px) {
+  .github span,
+  .description br {
+    display: none;
+  }
+  .description {
+    font-size: 13px;
+  }
+  .chapters button {
+    gap: 6px;
+    font-size: 14px;
+  }
+  .brand {
+    font-size: 14px;
+  }
+}
+
+#echan {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  width: var(--companion-width);
+  aspect-ratio: 3 / 4;
+  height: auto;
+  pointer-events: none;
+}
+@media (min-width: 1100px) and (prefers-reduced-motion: no-preference) {
+  body {
+    --companion-width: clamp(145px, 12vw, 215px);
+  }
+  header,
+  main,
+  footer {
+    /* Keep a 6% right gutter until the capped layout can center itself. */
+    width: min(1136px, 94% - var(--companion-width));
+    margin-left: max(var(--companion-width), 50% - 568px);
+  }
+}
+@media (width < 1100px), (prefers-reduced-motion: reduce) {
+  #echan,
+  #toggle-echan {
+    display: none;
+  }
+}
+#toggle-echan {
+  color: var(--muted);
+  font-size: 14px;
+  padding: 8px 0;
+}
+#toggle-echan::before {
+  content: '♡';
+  color: var(--pink);
+  margin-right: 6px;
+}
+#toggle-echan[aria-pressed='true']::before {
+  content: '♥';
+}

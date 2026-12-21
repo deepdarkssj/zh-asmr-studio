@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { execFileAsync, parseArgs, runIfMain } from './lib/cli.mjs';
 import { parseWav } from './lib/wav.mjs';
 
@@ -17,7 +18,7 @@ const USAGE = `Usage:
 
 Options:
   --model <MODEL>         Target speech.cpp model (e.g. irodori-tts-v5, haas-ja-v1.5, or path to Drama-3-Japanese .gguf)
-  --out <FILE>            Output .voice.gguf path
+  --out <FILE>            Output .voice.gguf path (creates parent directories)
   --transcript <TEXT>     Exact transcript for a Drama 3 reference (repeatable, one per WAV)
   --auto-transcript       Transcribe each reference WAV with --asr before calling speech voice
   --asr <MODEL>           ASR model for --auto-transcript (default: haas-ja-v1.5)
@@ -256,6 +257,7 @@ export async function makeVoice(opts, deps = {}) {
   }
 
   const args = buildVoiceArgs({ ...opts, transcripts });
+  await (deps.mkdir ?? fs.mkdir)(path.dirname(opts.out), { recursive: true });
   await exec(speechBin, args);
   return { out: opts.out, model: opts.model, references: durations, transcripts, args };
 }

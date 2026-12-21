@@ -17,6 +17,211 @@ function makeToneWav(sampleRate, durationSec, amp = 0.4) {
 }
 
 describe('assemble-asmr', () => {
+  test('rejects a timeline directory before modifying an existing master', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-dir-'));
+    try {
+      const out = path.join(dir, 'master.wav');
+      await fs.writeFile(out, 'keep');
+      await expect(
+        assembleAsmr(
+          path.join(dir, 'script.json'),
+          { out, timeline: dir },
+          {
+            readFile: async (name) =>
+              name.endsWith('.json') ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 0.1),
+          }
+        )
+      ).rejects.toThrow(/regular file/);
+      expect(await fs.readFile(out, 'utf8')).toBe('keep');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('checks an existing output handle before truncating a swapped hard link', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-swap-'));
+    try {
+      const out = path.join(dir, 'master.wav');
+      const clip = path.join(dir, 'a.wav');
+      const bytes = makeToneWav(16000, 0.1);
+      await fs.writeFile(out, 'keep');
+      await fs.writeFile(clip, bytes);
+      await expect(
+        assembleAsmr(
+          path.join(dir, 'script.json'),
+          { out },
+          {
+            readFile: async (name) => {
+              if (name.endsWith('.json')) return '{"clips":[{"file":"a.wav"}]}';
+              await fs.rename(out, path.join(dir, 'backup.wav'));
+              await fs.link(clip, out);
+              return fs.readFile(name);
+            },
+          }
+        )
+      ).rejects.toThrow(/changed/i);
+      expect(await fs.readFile(clip)).toEqual(bytes);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('preserves files named with a directory-only suffix', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-suffix-'));
+    try {
+      const file = path.join(dir, 'archive');
+      await fs.writeFile(file, 'keep');
+      for (const suffix of ['/', '/.', '/child/..', path.sep]) {
+        await expect(
+          assembleAsmr(
+            path.join(dir, 'script.json'),
+            { out: file + suffix },
+            {
+              readFile: async (name) =>
+                name.endsWith('.json') ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 0.1),
+            }
+          )
+        ).rejects.toThrow(/file name/);
+        expect(await fs.readFile(file, 'utf8')).toBe('keep');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('does not truncate a new WAV when its timeline becomes an alias at creation', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-create-'));
+    try {
+      const out = path.join(dir, 'Mix.wav');
+      const timeline = path.join(dir, 'timeline.json');
+      await expect(
+        assembleAsmr(
+          path.join(dir, 'script.json'),
+          { out, timeline },
+          {
+            readFile: async (name) =>
+              name.endsWith('.json') ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 0.1),
+            writeFile: async (file, bytes, options) => {
+              await fs.writeFile(file, bytes, options);
+              // Simulate two unseen names becoming one file on a case-insensitive volume.
+              if (file === out) await fs.link(out, timeline);
+            },
+          }
+        )
+      ).rejects.toMatchObject({ code: 'EEXIST' });
+      expect(parseWav(await fs.readFile(out)).sampleRate).toBe(48000);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('uses the same absolute paths for validation and writes, including .. after a link', async () => {
+    const writes = [];
+    await assembleAsmr(
+      'script.json',
+      { out: 'link/../master.wav', timeline: 'link/../timeline.json' },
+      {
+        readFile: async (file) =>
+          path.basename(file) === 'script.json'
+            ? '{"clips":[{"file":"clip.wav"}]}'
+            : makeToneWav(16000, 1),
+        mkdir: vi.fn(),
+        writeFile: async (file) => writes.push(file),
+      }
+    );
+    expect(writes).toEqual([path.resolve('master.wav'), path.resolve('timeline.json')]);
+  });
+
+  test('rejects dangling output links before an earlier write makes them valid', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-link-'));
+    try {
+      const out = path.join(dir, 'master.wav');
+      const timeline = path.join(dir, 'timeline.json');
+      const manifest = path.join(dir, 'script.json');
+      await fs.writeFile(manifest, '{"clips":[{"file":"in.wav"}]}');
+      await fs.writeFile(path.join(dir, 'in.wav'), makeToneWav(16000, 1));
+      // A dangling junction exercises the same lstat path on Windows without developer mode.
+      await fs.symlink(out, timeline, process.platform === 'win32' ? 'junction' : 'file');
+      await expect(assembleAsmr(manifest, { out, timeline })).rejects.toThrow(/dangling/i);
+      await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('reports a non-directory output parent before writing either file', async () => {
+    const writeFile = vi.fn();
+    const parent = fileURLToPath(import.meta.url);
+    await expect(
+      assembleAsmr(
+        'script.json',
+        {
+          out: 'master.wav',
+          timeline: path.join(parent, 'timeline.json'),
+        },
+        { writeFile }
+      )
+    ).rejects.toMatchObject({ code: 'ENOTDIR' });
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  test('protects clips and output paths through directory aliases and hard links', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-alias-'));
+    try {
+      const audio = path.join(dir, 'audio');
+      const alias = path.join(dir, 'current');
+      await fs.mkdir(audio);
+      await fs.symlink(audio, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      const manifest = path.join(dir, 'script.json');
+      const clip = path.join(audio, 'a.wav');
+      const bytes = makeToneWav(16000, 1);
+      await fs.writeFile(clip, bytes);
+      await fs.writeFile(manifest, '{"clips":[{"file":"audio/a.wav"}]}');
+      const out = path.join(audio, 'new', 'master.wav');
+      const child = path.join(audio, 'nested');
+      const shortcut = path.join(dir, 'shortcut');
+      await fs.mkdir(child);
+      await fs.symlink(child, shortcut, process.platform === 'win32' ? 'junction' : 'dir');
+      // A raw POSIX write would follow shortcut and then .. into audio/a.wav.
+      await assembleAsmr(manifest, { out: `${shortcut}/../a.wav`, sampleRate: 48000 });
+      expect(parseWav(await fs.readFile(path.join(dir, 'a.wav'))).sampleRate).toBe(48000);
+      expect(await fs.readFile(clip)).toEqual(bytes);
+      const link = path.join(dir, 'copy.wav');
+      await fs.link(clip, link);
+      for (const timeline of [path.join(alias, 'a.wav'), link]) {
+        await expect(assembleAsmr(manifest, { out, timeline })).rejects.toThrow(
+          /cannot overwrite input clip/
+        );
+        expect(await fs.readFile(clip)).toEqual(bytes);
+      }
+      await expect(
+        assembleAsmr(manifest, { out, timeline: path.join(alias, 'new', 'master.wav') })
+      ).rejects.toThrow(/different file paths/);
+      await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    { out: 'master.wav', timeline: 'a.wav' },
+    { out: 'master.wav', timeline: 'script.json' },
+    { out: 'script.json' },
+  ])('protects inputs from output collisions %j', async (opts) => {
+    const writeFile = vi.fn();
+    await expect(
+      assembleAsmr('script.json', opts, {
+        readFile: async (file) =>
+          path.basename(file) === 'script.json'
+            ? '{"clips":[{"file":"a.wav"}]}'
+            : makeToneWav(16000, 1),
+        mkdir: vi.fn(),
+        writeFile,
+      })
+    ).rejects.toThrow(/cannot overwrite/);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
   test('should reject non-numeric manifest fields, invalid ranges, and conflicting paths', async () => {
     expect(() => validateManifest(null)).toThrow(/JSON object/);
     expect(() => validateManifest({ clips: [] })).toThrow(/non-empty/);

@@ -4,7 +4,7 @@
 
 # japanese-tts-asmr
 
-[日本語](README.ja.md)
+[日本語](README.ja.md) · [Listen to A Whispered Goodnight · Japanese ASMR (2:16)](https://shino369.github.io/japanese-tts-asmr/)
 
 An Agent Skill and zero-dependency Node.js CLI toolkit for generating **local Japanese speech, character lines, narration, and whispered ASMR tracks** with [speech.cpp](https://github.com/nyosegawa/speech.cpp) and [irodori-cpu](https://github.com/nyosegawa/irodori-cpu).
 
@@ -68,3 +68,5 @@ pnpm check   # prettier --check + vitest run --coverage (95% threshold)
 ## License
 
 MIT — see [`LICENSE`](LICENSE). Model weights carry their own upstream licenses (see [`SKILL.md`](SKILL.md)).
+
+The [E-chan](https://github.com/shino369/echan#license) artwork, banner, animation and demo video are excluded from the MIT license. © shino369. All rights reserved.

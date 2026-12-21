@@ -4,7 +4,7 @@
 
 # japanese-tts-asmr
 
-[English](README.md)
+[English](README.md) · [「甘々添い寝ASMR」を聴く（2分16秒）](https://shino369.github.io/japanese-tts-asmr/)
 
 [speech.cpp](https://github.com/nyosegawa/speech.cpp) および [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って、**ローカル環境で日本語音声合成・キャラクターセリフ・朗読・囁き ASMR を高品質に制作するための Agent Skill ＆ 依存ゼロ Node.js CLI ツールキット**です。
 
@@ -68,3 +68,5 @@ pnpm check   # prettier --check + vitest run --coverage（95% しきい値）
 ## ライセンス
 
 MIT（[`LICENSE`](LICENSE)）。各モデルウェイトのライセンスは配布元に従います（[`SKILL.md`](SKILL.md) を参照）。
+
+[エーちゃん](https://github.com/shino369/echan#license)のイラスト、バナー、アニメーション、デモ動画は MIT ライセンスの対象外です。© shino369. All rights reserved.

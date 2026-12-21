@@ -25,7 +25,7 @@ Options:
   --max-retries <N>      Override max seed attempts per line (1..50, default: manifest value or 3)
   --timeout-ms <N>       HTTP request timeout in ms (default: 120000)
   --max-bytes <N>        Maximum HTTP WAV response size in bytes (default: 67108864)
-  --no-audit             Skip automatic take auditing and retries
+  --no-audit             Skip audio QA (incomplete synthesis still retries and can fail)
   --json                 Print machine-readable JSON summary
   -h, --help             Show this help
 `;
@@ -121,6 +121,12 @@ export function validateRetryConfig(rawMaxRetries, rawSeed, label) {
   return { maxRetries, baseSeed };
 }
 
+function validateContinuationLimit(maxSec) {
+  if (!Number.isFinite(maxSec) || maxSec <= 0) {
+    throw new RangeError('continuation_max_sec must be positive and finite');
+  }
+}
+
 /**
  * Prepare a continuation WAV and aligned transcript for Irodori v5.
  * If the previous recording exceeds `maxSec`, requires explicit `continuationText` matching the
@@ -128,6 +134,7 @@ export function validateRetryConfig(rawMaxRetries, rawSeed, label) {
  */
 export function buildContinuation(prevWavBuffer, prevText, opts = {}) {
   const maxSec = opts.maxSec ?? 12;
+  validateContinuationLimit(maxSec);
   const parsed = parseWav(prevWavBuffer);
   if (parsed.durationSec > maxSec && !opts.continuationText) {
     throw new Error(
@@ -232,6 +239,18 @@ async function readBoundedBytes(res, maxBytes) {
   return buf;
 }
 
+function httpLimits(ctx) {
+  const timeoutMs = ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
+  const maxBytes = ctx.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError('--max-bytes must be a positive safe integer');
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
+    throw new RangeError('--timeout-ms must be an integer in 1..2147483647');
+  }
+  return { timeoutMs, maxBytes };
+}
+
 /** Synthesize one attempt via HTTP `/v1/audio/speech` or `speech tts` CLI and write `outPath`. */
 export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
   const writeFile = deps.writeFile ?? fs.writeFile;
@@ -241,8 +260,7 @@ export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
   if (ctx.server) {
     const url = `${ctx.server.replace(/\/$/, '')}/v1/audio/speech`;
     const payload = buildHttpPayload(merged, seed, ctx.continuation);
-    const timeoutMs = ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
-    const maxBytes = ctx.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    const { timeoutMs, maxBytes } = httpLimits(ctx);
     const res = await fetchFn(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -315,9 +333,11 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
   const candidatesDir = path.join(outDir, 'candidates');
 
   const defaults = manifest.defaults ?? {};
-  // Pre-validate retry & seed configuration for every line before generating any audio.
+  // Reject invalid limits before creating directories or synthesizing any line.
+  if (opts.server) httpLimits(opts);
   const lineConfigs = manifest.lines.map((line, i) => {
     const merged = { ...defaults, ...line };
+    validateContinuationLimit(Number(merged.continuation_max_sec ?? 12));
     const { maxRetries, baseSeed } = validateRetryConfig(
       opts.maxRetries ?? merged.max_retries ?? 3,
       merged.seed ?? 100 + i * 10,
@@ -386,14 +406,17 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
       );
 
       if (!doAudit) {
-        winner = {
+        const record = {
           seed,
           file: candPath,
           ok: stop === 'complete',
           issues: stop === 'complete' ? [] : [`incomplete stop: ${stop}`],
         };
-        attempts.push(winner);
-        if (winner.ok) break;
+        attempts.push(record);
+        if (record.ok) {
+          winner = record;
+          break;
+        }
         continue;
       }
 

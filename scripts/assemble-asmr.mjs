@@ -94,10 +94,64 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
-function samePath(a, b) {
-  const ra = path.resolve(a);
-  const rb = path.resolve(b);
-  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+// Existing hard links share device + inode. For new files, compare the nearest
+// existing ancestor and the remaining path, including through directory links.
+async function fileIdentity(file) {
+  let current = path.resolve(file);
+  let suffix = '';
+  for (;;) {
+    let stat;
+    try {
+      stat = await fs.stat(current, { bigint: true });
+    } catch (error) {
+      const parent = path.dirname(current);
+      if (error.code !== 'ENOENT' || parent === current) throw error;
+      // A dangling link could become valid after the first output is written.
+      const entry = await fs.lstat(current).catch((failure) => {
+        if (failure.code !== 'ENOENT') throw failure;
+      });
+      if (entry) throw new Error(`Dangling link or changed path: ${current}`);
+      suffix = path.join(path.basename(current), suffix);
+      current = parent;
+      continue;
+    }
+    if (suffix && !stat.isDirectory()) {
+      throw Object.assign(new Error(`Not a directory: ${current}`), { code: 'ENOTDIR' });
+    }
+    if (process.platform === 'win32') suffix = suffix.toLowerCase();
+    return { key: `${stat.dev}:${stat.ino}:${suffix}`, existing: suffix ? null : stat };
+  }
+}
+
+async function outputFile(file) {
+  if (!file) return;
+  // Preserve directory-only syntax before resolve strips it.
+  if (file.endsWith('/') || file.endsWith(path.sep) || ['.', '..'].includes(path.basename(file))) {
+    throw new Error(`Expected an output file name: ${file}`);
+  }
+  const name = path.resolve(file);
+  const { key, existing } = await fileIdentity(name);
+  if (existing && !existing.isFile()) throw new Error(`Expected a regular file: ${file}`);
+  return { name, key, existing };
+}
+
+async function writeOutput({ name, existing }, data, mkdir, writeFile) {
+  await mkdir(path.dirname(name), { recursive: true });
+  // Let the filesystem detect aliases between new names on case-insensitive volumes.
+  if (!existing) return writeFile(name, data, { flag: 'wx' });
+
+  // Open without truncating. A path may have changed while we were mixing.
+  const handle = await fs.open(name, 'r+');
+  try {
+    const current = await handle.stat({ bigint: true });
+    if (current.dev !== existing.dev || current.ino !== existing.ino) {
+      throw new Error(`Output changed during assembly: ${name}`);
+    }
+    await handle.truncate(0);
+    await writeFile(handle, data);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Assemble a timeline manifest into a master WAV buffer, timeline array, and encoded audio metrics. */
@@ -106,11 +160,20 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
   const writeFile = deps.writeFile ?? fs.writeFile;
   const mkdir = deps.mkdir ?? fs.mkdir;
 
-  if (opts.out && opts.timeline && samePath(opts.out, opts.timeline)) {
+  // Normalize once. On POSIX, passing a raw link/../name to writeFile
+  // would follow the link before resolving .., unlike path.resolve.
+  const out = await outputFile(opts.out);
+  const timelinePath = await outputFile(opts.timeline);
+  const outputs = [out, timelinePath].filter(Boolean);
+  const destinations = new Set(outputs.map((output) => output.key));
+  if (destinations.size !== outputs.length) {
     throw new Error('--out and --timeline must be different file paths');
   }
+  if (destinations.has((await fileIdentity(manifestPath)).key)) {
+    throw new Error('Outputs cannot overwrite the input manifest');
+  }
 
-  const raw = (await readFile(manifestPath, 'utf8')).replace(/^\uFEFF/, '');
+  const raw = (await readFile(path.resolve(manifestPath), 'utf8')).replace(/^\uFEFF/, '');
   const manifest = validateManifest(JSON.parse(raw));
   const baseDir = path.dirname(path.resolve(manifestPath));
   const targetRate =
@@ -134,8 +197,8 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
   for (let i = 0; i < manifest.clips.length; i++) {
     const entry = manifest.clips[i];
     const resolved = path.resolve(baseDir, entry.file);
-    if (opts.out && samePath(resolved, opts.out)) {
-      throw new Error(`--out (${opts.out}) cannot overwrite input clip ${entry.file}`);
+    if (destinations.has((await fileIdentity(resolved)).key)) {
+      throw new Error(`Outputs cannot overwrite input clip ${entry.file}`);
     }
     const wav = parseWav(await readFile(resolved));
     loadedClips.push({
@@ -167,13 +230,9 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
     clips: timeline,
   };
 
-  if (opts.out) {
-    await mkdir(path.dirname(path.resolve(opts.out)), { recursive: true });
-    await writeFile(opts.out, wavBuf);
-  }
-  if (opts.timeline) {
-    await mkdir(path.dirname(path.resolve(opts.timeline)), { recursive: true });
-    await writeFile(opts.timeline, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  if (out) await writeOutput(out, wavBuf, mkdir, writeFile);
+  if (timelinePath) {
+    await writeOutput(timelinePath, `${JSON.stringify(summary, null, 2)}\n`, mkdir, writeFile);
   }
 
   return summary;

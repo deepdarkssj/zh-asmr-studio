@@ -19,6 +19,12 @@ below. They work independently of E-chan.
 | [`scripts/assemble-asmr.mjs`](scripts/assemble-asmr.mjs) | Assemble takes into a seamless 48 kHz WAV master with cosine fades, raised-cosine crossfades, soft-knee limiting, and timestamped timeline JSON      | `node scripts/assemble-asmr.mjs examples/timeline.json --out work/master.wav --timeline work/timeline.json`                  |
 | [`scripts/make-voice.mjs`](scripts/make-voice.mjs)       | UTF-8 safe `speech voice` wrapper with Haas/Drama duration validation, `--auto-transcript` via `haas-ja-v1.5`, and `ffmpeg` silence span suggestions | `node scripts/make-voice.mjs --model "./models/Drama-3-Japanese-Q4_K.gguf" --out echan.voice.gguf --auto-transcript ref.wav` |
 
+The batch tool retries incomplete synthesis even with `--no-audit`. Only complete takes can
+replace an accepted WAV or feed a continuation. Use a positive integer for `--max-bytes`,
+1–2147483647 for `--timeout-ms` and a positive, finite `continuation_max_sec` in the manifest.
+Keep both assembly outputs separate from each other, the manifest and the input clips.
+The voice builder creates missing output directories.
+
 ## Choose a runtime and model
 
 - [speech.cpp](https://github.com/nyosegawa/speech.cpp) runs on Metal, Vulkan or CPU. Use
