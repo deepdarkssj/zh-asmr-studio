@@ -15,6 +15,18 @@ function makeWavSec(sec, sampleRate = 16000) {
 }
 
 describe('make-voice helpers', () => {
+  test('creates the quick-start output directory before running speech voice', async () => {
+    const mkdir = vi.fn();
+    await makeVoice(
+      { model: 'irodori-tts-v5', inputs: ['ref.wav'], out: 'voices/demo.voice.gguf' },
+      {
+        readFile: async () => makeWavSec(8),
+        mkdir,
+        execFile: async () => expect(mkdir).toHaveBeenCalledWith('voices', { recursive: true }),
+      }
+    );
+  });
+
   test('should parse ffmpeg silencedetect output and reject silent-only spans', () => {
     const stderr = [
       '[silencedetect @ 0x1] silence_start: 11.8',

@@ -17,6 +17,23 @@ function makeToneWav(sampleRate, durationSec, amp = 0.4) {
 }
 
 describe('assemble-asmr', () => {
+  test.each([
+    { out: 'master.wav', timeline: 'a.wav' },
+    { out: 'master.wav', timeline: 'script.json' },
+    { out: 'script.json' },
+  ])('protects inputs from output collisions %j', async (opts) => {
+    const writeFile = vi.fn();
+    await expect(
+      assembleAsmr('script.json', opts, {
+        readFile: async (file) =>
+          file === 'script.json' ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 1),
+        mkdir: vi.fn(),
+        writeFile,
+      })
+    ).rejects.toThrow(/cannot overwrite/);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
   test('should reject non-numeric manifest fields, invalid ranges, and conflicting paths', async () => {
     expect(() => validateManifest(null)).toThrow(/JSON object/);
     expect(() => validateManifest({ clips: [] })).toThrow(/non-empty/);

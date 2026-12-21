@@ -25,7 +25,7 @@ Options:
   --max-retries <N>      Override max seed attempts per line (1..50, default: manifest value or 3)
   --timeout-ms <N>       HTTP request timeout in ms (default: 120000)
   --max-bytes <N>        Maximum HTTP WAV response size in bytes (default: 67108864)
-  --no-audit             Skip automatic take auditing and retries
+  --no-audit             Skip audio QA (incomplete synthesis still retries and can fail)
   --json                 Print machine-readable JSON summary
   -h, --help             Show this help
 `;
@@ -128,6 +128,9 @@ export function validateRetryConfig(rawMaxRetries, rawSeed, label) {
  */
 export function buildContinuation(prevWavBuffer, prevText, opts = {}) {
   const maxSec = opts.maxSec ?? 12;
+  if (!Number.isFinite(maxSec) || maxSec <= 0) {
+    throw new RangeError('continuation_max_sec must be positive and finite');
+  }
   const parsed = parseWav(prevWavBuffer);
   if (parsed.durationSec > maxSec && !opts.continuationText) {
     throw new Error(
@@ -243,6 +246,12 @@ export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
     const payload = buildHttpPayload(merged, seed, ctx.continuation);
     const timeoutMs = ctx.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
     const maxBytes = ctx.maxBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+      throw new RangeError('--max-bytes must be a positive safe integer');
+    }
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
+      throw new RangeError('--timeout-ms must be an integer in 1..2147483647');
+    }
     const res = await fetchFn(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -386,14 +395,17 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
       );
 
       if (!doAudit) {
-        winner = {
+        const record = {
           seed,
           file: candPath,
           ok: stop === 'complete',
           issues: stop === 'complete' ? [] : [`incomplete stop: ${stop}`],
         };
-        attempts.push(winner);
-        if (winner.ok) break;
+        attempts.push(record);
+        if (record.ok) {
+          winner = record;
+          break;
+        }
         continue;
       }
 

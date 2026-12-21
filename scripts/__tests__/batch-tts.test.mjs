@@ -23,6 +23,38 @@ function makeWav(sec = 1, sampleRate = 16000) {
   return encodeWav(s, sampleRate);
 }
 
+test('never promotes exhausted incomplete takes with --no-audit or continues from them', async () => {
+  const manifest = {
+    defaults: { model: 'irodori-tts-v5', max_retries: 2 },
+    lines: [
+      { id: 'intro', text: 'こんにちは' },
+      { id: 'next', text: 'またね', continue_from: 'intro' },
+    ],
+  };
+  const copyFile = vi.fn();
+  const execFile = vi.fn().mockResolvedValue({ exitCode: 3 });
+  const summary = await runBatch(
+    'script.json',
+    { outDir: 'out', audit: false },
+    {
+      readFile: async (file) => (file === 'script.json' ? JSON.stringify(manifest) : makeWav()),
+      writeFile: vi.fn(),
+      mkdir: vi.fn(),
+      copyFile,
+      execFile,
+    }
+  );
+  expect(copyFile).not.toHaveBeenCalled();
+  expect(execFile).toHaveBeenCalledTimes(2);
+  expect(summary.passed).toBe(0);
+  expect(summary.lines[0]).toMatchObject({
+    file: null,
+    attempts: 2,
+    issues: ['incomplete stop: model_limit'],
+  });
+  expect(summary.lines[1]).toMatchObject({ file: null, attempts: 0 });
+});
+
 describe('batch-tts validation and builders', () => {
   test('should reject case collisions, Windows reserved names, control chars, and invalid retry config', () => {
     expect(() => validateScriptManifest(null)).toThrow(/JSON object/);
@@ -116,6 +148,31 @@ describe('batch-tts validation and builders', () => {
 });
 
 describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
+  test.each([
+    ['--max-bytes', '64MiB'],
+    ['--max-bytes', 'Infinity'],
+    ['--max-bytes', '0'],
+    ['--timeout-ms', '-1'],
+    ['--timeout-ms', '2147483648'],
+    ['--timeout-ms', '0.5'],
+  ])('rejects invalid HTTP limit %s %s before fetching', async (flag, value) => {
+    const fetch = vi.fn();
+    await expect(
+      main(['demo.json', '--out-dir', 'out', '--server', 'http://localhost', flag, value], {
+        readFile: async () => '{"lines":[{"id":"demo","text":"こんにちは"}]}',
+        mkdir: vi.fn(),
+        fetch,
+      })
+    ).rejects.toThrow(flag);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test.each([NaN, Infinity, 0, -1])('rejects invalid continuation limit %s', (maxSec) => {
+    expect(() => buildContinuation(makeWav(), 'こんにちは', { maxSec })).toThrow(
+      /continuation_max_sec/
+    );
+  });
+
   test('should enforce HTTP response size cap, validate WAV, inspect X-Speech-Stop, and handle CLI exit 3', async () => {
     const wav = makeWav(1);
     const written = new Map();

@@ -109,6 +109,10 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
   if (opts.out && opts.timeline && samePath(opts.out, opts.timeline)) {
     throw new Error('--out and --timeline must be different file paths');
   }
+  const outputs = [opts.out, opts.timeline].filter(Boolean);
+  if (outputs.some((file) => samePath(file, manifestPath))) {
+    throw new Error('Outputs cannot overwrite the input manifest');
+  }
 
   const raw = (await readFile(manifestPath, 'utf8')).replace(/^\uFEFF/, '');
   const manifest = validateManifest(JSON.parse(raw));
@@ -134,8 +138,8 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
   for (let i = 0; i < manifest.clips.length; i++) {
     const entry = manifest.clips[i];
     const resolved = path.resolve(baseDir, entry.file);
-    if (opts.out && samePath(resolved, opts.out)) {
-      throw new Error(`--out (${opts.out}) cannot overwrite input clip ${entry.file}`);
+    if (outputs.some((file) => samePath(resolved, file))) {
+      throw new Error(`Outputs cannot overwrite input clip ${entry.file}`);
     }
     const wav = parseWav(await readFile(resolved));
     loadedClips.push({
