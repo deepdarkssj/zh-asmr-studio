@@ -17,6 +17,55 @@ function makeToneWav(sampleRate, durationSec, amp = 0.4) {
 }
 
 describe('assemble-asmr', () => {
+  test('preserves files named with a directory-only suffix', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-suffix-'));
+    try {
+      const file = path.join(dir, 'archive');
+      await fs.writeFile(file, 'keep');
+      for (const suffix of ['/', '/.', '/child/..', path.sep]) {
+        await expect(
+          assembleAsmr(
+            path.join(dir, 'script.json'),
+            { out: file + suffix },
+            {
+              readFile: async (name) =>
+                name.endsWith('.json') ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 0.1),
+            }
+          )
+        ).rejects.toThrow(/file name/);
+        expect(await fs.readFile(file, 'utf8')).toBe('keep');
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('does not truncate a new WAV when its timeline becomes an alias at creation', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-create-'));
+    try {
+      const out = path.join(dir, 'Mix.wav');
+      const timeline = path.join(dir, 'timeline.json');
+      await expect(
+        assembleAsmr(
+          path.join(dir, 'script.json'),
+          { out, timeline },
+          {
+            readFile: async (name) =>
+              name.endsWith('.json') ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 0.1),
+            writeFile: async (file, bytes, options) => {
+              await fs.writeFile(file, bytes, options);
+              // Simulate two unseen names becoming one file on a case-insensitive volume.
+              if (file === out) await fs.link(out, timeline);
+            },
+          }
+        )
+      ).rejects.toMatchObject({ code: 'EEXIST' });
+      expect(parseWav(await fs.readFile(out)).sampleRate).toBe(48000);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('uses the same absolute paths for validation and writes, including .. after a link', async () => {
     const writes = [];
     await assembleAsmr(
