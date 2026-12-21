@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="japanese-tts-asmr — Local Japanese TTS & Whispered ASMR Toolkit" width="100%" />
+</p>
+
 # japanese-tts-asmr
 
 [English](README.md)
