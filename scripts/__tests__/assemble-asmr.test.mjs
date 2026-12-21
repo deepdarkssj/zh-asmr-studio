@@ -17,6 +17,55 @@ function makeToneWav(sampleRate, durationSec, amp = 0.4) {
 }
 
 describe('assemble-asmr', () => {
+  test('rejects a timeline directory before modifying an existing master', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-dir-'));
+    try {
+      const out = path.join(dir, 'master.wav');
+      await fs.writeFile(out, 'keep');
+      await expect(
+        assembleAsmr(
+          path.join(dir, 'script.json'),
+          { out, timeline: dir },
+          {
+            readFile: async (name) =>
+              name.endsWith('.json') ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 0.1),
+          }
+        )
+      ).rejects.toThrow(/regular file/);
+      expect(await fs.readFile(out, 'utf8')).toBe('keep');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('checks an existing output handle before truncating a swapped hard link', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-swap-'));
+    try {
+      const out = path.join(dir, 'master.wav');
+      const clip = path.join(dir, 'a.wav');
+      const bytes = makeToneWav(16000, 0.1);
+      await fs.writeFile(out, 'keep');
+      await fs.writeFile(clip, bytes);
+      await expect(
+        assembleAsmr(
+          path.join(dir, 'script.json'),
+          { out },
+          {
+            readFile: async (name) => {
+              if (name.endsWith('.json')) return '{"clips":[{"file":"a.wav"}]}';
+              await fs.rename(out, path.join(dir, 'backup.wav'));
+              await fs.link(clip, out);
+              return fs.readFile(name);
+            },
+          }
+        )
+      ).rejects.toThrow(/changed/i);
+      expect(await fs.readFile(clip)).toEqual(bytes);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('preserves files named with a directory-only suffix', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-suffix-'));
     try {

@@ -198,13 +198,39 @@ describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
     ['--timeout-ms', '0.5'],
   ])('rejects invalid HTTP limit %s %s before fetching', async (flag, value) => {
     const fetch = vi.fn();
+    const mkdir = vi.fn();
     await expect(
       main(['demo.json', '--out-dir', 'out', '--server', 'http://localhost', flag, value], {
         readFile: async () => '{"lines":[{"id":"demo","text":"こんにちは"}]}',
-        mkdir: vi.fn(),
+        mkdir,
         fetch,
       })
     ).rejects.toThrow(flag);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mkdir).not.toHaveBeenCalled();
+  });
+
+  test('rejects later continuation limits before synthesizing the first line', async () => {
+    const mkdir = vi.fn();
+    const fetch = vi.fn();
+    await expect(
+      runBatch(
+        'demo.json',
+        { outDir: 'out', server: 'http://localhost' },
+        {
+          mkdir,
+          fetch,
+          readFile: async () =>
+            JSON.stringify({
+              lines: [
+                { id: 'one', text: 'こんばんは' },
+                { id: 'two', text: 'おやすみ', continue_from: 'one', continuation_max_sec: 0 },
+              ],
+            }),
+        }
+      )
+    ).rejects.toThrow(/continuation_max_sec/);
+    expect(mkdir).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 

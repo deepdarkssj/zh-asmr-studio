@@ -119,7 +119,7 @@ async function fileIdentity(file) {
       throw Object.assign(new Error(`Not a directory: ${current}`), { code: 'ENOTDIR' });
     }
     if (process.platform === 'win32') suffix = suffix.toLowerCase();
-    return { key: `${stat.dev}:${stat.ino}:${suffix}`, exists: !suffix };
+    return { key: `${stat.dev}:${stat.ino}:${suffix}`, existing: suffix ? null : stat };
   }
 }
 
@@ -130,10 +130,28 @@ async function outputFile(file) {
     throw new Error(`Expected an output file name: ${file}`);
   }
   const name = path.resolve(file);
-  const { key, exists } = await fileIdentity(name);
-  // Only replace known outputs. The filesystem decides whether two new
-  // names alias each other (e.g. case folding on a macOS volume).
-  return { name, key, flag: exists ? 'w' : 'wx' };
+  const { key, existing } = await fileIdentity(name);
+  if (existing && !existing.isFile()) throw new Error(`Expected a regular file: ${file}`);
+  return { name, key, existing };
+}
+
+async function writeOutput({ name, existing }, data, mkdir, writeFile) {
+  await mkdir(path.dirname(name), { recursive: true });
+  // Let the filesystem detect aliases between new names on case-insensitive volumes.
+  if (!existing) return writeFile(name, data, { flag: 'wx' });
+
+  // Open without truncating. A path may have changed while we were mixing.
+  const handle = await fs.open(name, 'r+');
+  try {
+    const current = await handle.stat({ bigint: true });
+    if (current.dev !== existing.dev || current.ino !== existing.ino) {
+      throw new Error(`Output changed during assembly: ${name}`);
+    }
+    await handle.truncate(0);
+    await writeFile(handle, data);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Assemble a timeline manifest into a master WAV buffer, timeline array, and encoded audio metrics. */
@@ -212,15 +230,9 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
     clips: timeline,
   };
 
-  if (out) {
-    await mkdir(path.dirname(out.name), { recursive: true });
-    await writeFile(out.name, wavBuf, { flag: out.flag });
-  }
+  if (out) await writeOutput(out, wavBuf, mkdir, writeFile);
   if (timelinePath) {
-    await mkdir(path.dirname(timelinePath.name), { recursive: true });
-    await writeFile(timelinePath.name, `${JSON.stringify(summary, null, 2)}\n`, {
-      flag: timelinePath.flag,
-    });
+    await writeOutput(timelinePath, `${JSON.stringify(summary, null, 2)}\n`, mkdir, writeFile);
   }
 
   return summary;
