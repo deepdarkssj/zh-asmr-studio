@@ -106,6 +106,11 @@ async function fileIdentity(file) {
     } catch (error) {
       const parent = path.dirname(current);
       if (error.code !== 'ENOENT' || parent === current) throw error;
+      // A dangling link could become valid after the first output is written.
+      const entry = await fs.lstat(current).catch((failure) => {
+        if (failure.code !== 'ENOENT') throw failure;
+      });
+      if (entry) throw new Error(`Dangling link or changed path: ${current}`);
       suffix = path.join(path.basename(current), suffix);
       current = parent;
       continue;
@@ -124,7 +129,11 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
   const writeFile = deps.writeFile ?? fs.writeFile;
   const mkdir = deps.mkdir ?? fs.mkdir;
 
-  const outputs = [opts.out, opts.timeline].filter(Boolean);
+  // Normalize once. On POSIX, passing a raw link/../name to writeFile
+  // would follow the link before resolving .., unlike path.resolve.
+  const out = opts.out && path.resolve(opts.out);
+  const timelinePath = opts.timeline && path.resolve(opts.timeline);
+  const outputs = [out, timelinePath].filter(Boolean);
   const destinations = new Set(await Promise.all(outputs.map(fileIdentity)));
   if (destinations.size !== outputs.length) {
     throw new Error('--out and --timeline must be different file paths');
@@ -133,7 +142,7 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
     throw new Error('Outputs cannot overwrite the input manifest');
   }
 
-  const raw = (await readFile(manifestPath, 'utf8')).replace(/^\uFEFF/, '');
+  const raw = (await readFile(path.resolve(manifestPath), 'utf8')).replace(/^\uFEFF/, '');
   const manifest = validateManifest(JSON.parse(raw));
   const baseDir = path.dirname(path.resolve(manifestPath));
   const targetRate =
@@ -190,13 +199,13 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
     clips: timeline,
   };
 
-  if (opts.out) {
-    await mkdir(path.dirname(path.resolve(opts.out)), { recursive: true });
-    await writeFile(opts.out, wavBuf);
+  if (out) {
+    await mkdir(path.dirname(out), { recursive: true });
+    await writeFile(out, wavBuf);
   }
-  if (opts.timeline) {
-    await mkdir(path.dirname(path.resolve(opts.timeline)), { recursive: true });
-    await writeFile(opts.timeline, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  if (timelinePath) {
+    await mkdir(path.dirname(timelinePath), { recursive: true });
+    await writeFile(timelinePath, `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
   }
 
   return summary;

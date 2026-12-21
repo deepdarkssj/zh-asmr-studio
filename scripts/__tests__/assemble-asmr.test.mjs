@@ -17,6 +17,40 @@ function makeToneWav(sampleRate, durationSec, amp = 0.4) {
 }
 
 describe('assemble-asmr', () => {
+  test('uses the same absolute paths for validation and writes, including .. after a link', async () => {
+    const writes = [];
+    await assembleAsmr(
+      'script.json',
+      { out: 'link/../master.wav', timeline: 'link/../timeline.json' },
+      {
+        readFile: async (file) =>
+          path.basename(file) === 'script.json'
+            ? '{"clips":[{"file":"clip.wav"}]}'
+            : makeToneWav(16000, 1),
+        mkdir: vi.fn(),
+        writeFile: async (file) => writes.push(file),
+      }
+    );
+    expect(writes).toEqual([path.resolve('master.wav'), path.resolve('timeline.json')]);
+  });
+
+  test('rejects dangling output links before an earlier write makes them valid', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-link-'));
+    try {
+      const out = path.join(dir, 'master.wav');
+      const timeline = path.join(dir, 'timeline.json');
+      const manifest = path.join(dir, 'script.json');
+      await fs.writeFile(manifest, '{"clips":[{"file":"in.wav"}]}');
+      await fs.writeFile(path.join(dir, 'in.wav'), makeToneWav(16000, 1));
+      // A dangling junction exercises the same lstat path on Windows without developer mode.
+      await fs.symlink(out, timeline, process.platform === 'win32' ? 'junction' : 'file');
+      await expect(assembleAsmr(manifest, { out, timeline })).rejects.toThrow(/dangling/i);
+      await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('reports a non-directory output parent before writing either file', async () => {
     const writeFile = vi.fn();
     const parent = fileURLToPath(import.meta.url);
@@ -46,6 +80,14 @@ describe('assemble-asmr', () => {
       await fs.writeFile(clip, bytes);
       await fs.writeFile(manifest, '{"clips":[{"file":"audio/a.wav"}]}');
       const out = path.join(audio, 'new', 'master.wav');
+      const child = path.join(audio, 'nested');
+      const shortcut = path.join(dir, 'shortcut');
+      await fs.mkdir(child);
+      await fs.symlink(child, shortcut, process.platform === 'win32' ? 'junction' : 'dir');
+      // A raw POSIX write would follow shortcut and then .. into audio/a.wav.
+      await assembleAsmr(manifest, { out: `${shortcut}/../a.wav`, sampleRate: 48000 });
+      expect(parseWav(await fs.readFile(path.join(dir, 'a.wav'))).sampleRate).toBe(48000);
+      expect(await fs.readFile(clip)).toEqual(bytes);
       const link = path.join(dir, 'copy.wav');
       await fs.link(clip, link);
       for (const timeline of [path.join(alias, 'a.wav'), link]) {
@@ -72,7 +114,9 @@ describe('assemble-asmr', () => {
     await expect(
       assembleAsmr('script.json', opts, {
         readFile: async (file) =>
-          file === 'script.json' ? '{"clips":[{"file":"a.wav"}]}' : makeToneWav(16000, 1),
+          path.basename(file) === 'script.json'
+            ? '{"clips":[{"file":"a.wav"}]}'
+            : makeToneWav(16000, 1),
         mkdir: vi.fn(),
         writeFile,
       })
