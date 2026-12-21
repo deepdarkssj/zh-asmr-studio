@@ -17,6 +17,52 @@ function makeToneWav(sampleRate, durationSec, amp = 0.4) {
 }
 
 describe('assemble-asmr', () => {
+  test('reports a non-directory output parent before writing either file', async () => {
+    const writeFile = vi.fn();
+    const parent = fileURLToPath(import.meta.url);
+    await expect(
+      assembleAsmr(
+        'script.json',
+        {
+          out: 'master.wav',
+          timeline: path.join(parent, 'timeline.json'),
+        },
+        { writeFile }
+      )
+    ).rejects.toMatchObject({ code: 'ENOTDIR' });
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  test('protects clips and output paths through directory aliases and hard links', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-alias-'));
+    try {
+      const audio = path.join(dir, 'audio');
+      const alias = path.join(dir, 'current');
+      await fs.mkdir(audio);
+      await fs.symlink(audio, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      const manifest = path.join(dir, 'script.json');
+      const clip = path.join(audio, 'a.wav');
+      const bytes = makeToneWav(16000, 1);
+      await fs.writeFile(clip, bytes);
+      await fs.writeFile(manifest, '{"clips":[{"file":"audio/a.wav"}]}');
+      const out = path.join(audio, 'new', 'master.wav');
+      const link = path.join(dir, 'copy.wav');
+      await fs.link(clip, link);
+      for (const timeline of [path.join(alias, 'a.wav'), link]) {
+        await expect(assembleAsmr(manifest, { out, timeline })).rejects.toThrow(
+          /cannot overwrite input clip/
+        );
+        expect(await fs.readFile(clip)).toEqual(bytes);
+      }
+      await expect(
+        assembleAsmr(manifest, { out, timeline: path.join(alias, 'new', 'master.wav') })
+      ).rejects.toThrow(/different file paths/);
+      await expect(fs.stat(out)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test.each([
     { out: 'master.wav', timeline: 'a.wav' },
     { out: 'master.wav', timeline: 'script.json' },

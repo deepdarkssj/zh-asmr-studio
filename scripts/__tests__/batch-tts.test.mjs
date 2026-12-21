@@ -148,6 +148,47 @@ describe('batch-tts validation and builders', () => {
 });
 
 describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
+  test.each(['--timeout-ms=5000', '--no-audit', '--json=true'])(
+    'does not consume %s as a byte limit',
+    async (next) => {
+      await expect(main(['demo.json', '--out-dir', 'out', '--max-bytes', next])).rejects.toThrow(
+        /--max-bytes requires a value/
+      );
+    }
+  );
+
+  test('rejects a partial output even on the last HTTP attempt without QA', async () => {
+    const copyFile = vi.fn();
+    const log = vi.fn();
+    const exit = await main(
+      [
+        'demo.json',
+        '--out-dir',
+        'out',
+        '--server',
+        'http://localhost',
+        '--no-audit',
+        '--max-retries=1',
+        '--json',
+      ],
+      {
+        readFile: async () => '{"lines":[{"id":"hello","text":"おはよう"}]}',
+        mkdir: vi.fn(),
+        writeFile: vi.fn(),
+        copyFile,
+        log,
+        fetch: async () => new Response(makeWav(), { headers: { 'X-Speech-Stop': 'model_limit' } }),
+      }
+    );
+    expect(exit).toBe(1);
+    expect(copyFile).not.toHaveBeenCalled();
+    expect(JSON.parse(log.mock.calls[0][0]).lines[0]).toMatchObject({
+      ok: false,
+      file: null,
+      attempts: 1,
+    });
+  });
+
   test.each([
     ['--max-bytes', '64MiB'],
     ['--max-bytes', 'Infinity'],
