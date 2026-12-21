@@ -4,10 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#201d40" />
-    <title>三日月ねこ · Japanese TTS &amp; ASMR</title>
+    <title>甘々添い寝ASMR · Japanese TTS &amp; ASMR</title>
     <meta
       name="description"
-      content="Listen to a 23-second Japanese story with three vocal styles, synthesized locally with Irodori-TTS v5 and japanese-tts-asmr."
+      content="Listen to a whispered Japanese bedtime ASMR demo, synthesized locally with Irodori-TTS v5 and japanese-tts-asmr."
     />
     <link rel="icon" href="cat.svg" />
     <link rel="stylesheet" href="style.css" />
@@ -32,12 +32,12 @@
       <section class="story" aria-labelledby="title">
         <div class="intro">
           <div class="kicker" lang="en">
-            <i aria-hidden="true">✦</i> Irodori-TTS v5 &nbsp; / &nbsp; Voice demo
+            <i aria-hidden="true">✦</i> Irodori-TTS v5 &nbsp; / &nbsp; Whisper ASMR
           </div>
-          <h1 id="title">三日月<span>ねこ</span></h1>
-          <p lang="en" class="subtitle">The Crescent Cat</p>
+          <h1 id="title">甘々<span>添い寝</span></h1>
+          <p lang="en" class="subtitle">A Whispered Goodnight</p>
           <p class="description">
-            明るい「おかえり」から、小さな声のおやすみまで。<br />ひとつの声で読む、23秒のおやすみの物語。
+            「おかえり。ねえ、こっち、おいで」<br />手をつないで、眠るまでそばにいるよ。
           </p>
         </div>
         <figure>
@@ -46,31 +46,32 @@
             playsinline
             preload="metadata"
             poster="poster.webp"
-            src="moon-cat.mp4"
+            src="soine-whisper.mp4"
             width="1440"
             height="1080"
-            aria-label="三日月ねこ 日本語合成音声デモ"
+            aria-label="甘々添い寝ASMR 日本語合成音声デモ"
           >
             <track kind="captions" src="ja.vtt" srclang="ja" label="日本語" default />
             <track kind="subtitles" src="en.vtt" srclang="en" label="English" />
           </video>
           <figcaption>
-            <span>AI voice · 48 kHz</span
-            ><a href="https://github.com/shino369/japanese-tts-asmr/releases/tag/demo-v1"
+            <span>AI whisper · 48 kHz</span
+            ><a
+              href="https://github.com/shino369/japanese-tts-asmr/releases/download/demo-v1/soine-whisper.mp4"
               >MP4 <span aria-hidden="true">↗</span></a
             >
           </figcaption>
         </figure>
-        <div class="chapters" aria-label="声のスタイルを選んで再生" role="group" hidden>
+        <div class="chapters" aria-label="好きな場面から再生" role="group" hidden>
           <button type="button" data-start="0">
-            <span>おかえり</span><small lang="en">Bright</small><time datetime="PT0S">0:00</time>
+            <span>おかえり</span><small lang="en">Welcome</small><time datetime="PT0S">0:00</time>
           </button>
-          <button type="button" data-start="7.91">
-            <span>三日月のひみつ</span><small lang="en">Soft</small
-            ><time datetime="PT8S">0:08</time>
+          <button type="button" data-start="54.66">
+            <span>よしよし</span><small lang="en">Comfort</small><time datetime="PT55S">0:55</time>
           </button>
-          <button type="button" data-start="15">
-            <span>おやすみ</span><small lang="en">Whisper</small><time datetime="PT15S">0:15</time>
+          <button type="button" data-start="108.14">
+            <span>おやすみ</span><small lang="en">Good night</small
+            ><time datetime="PT1M48S">1:48</time>
           </button>
         </div>
       </section>

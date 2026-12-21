@@ -4,7 +4,7 @@
 
 # japanese-tts-asmr
 
-[日本語](README.ja.md) · [Play the 23-second voice demo — The Crescent Cat](https://shino369.github.io/japanese-tts-asmr/)
+[日本語](README.ja.md) · [Listen to A Whispered Goodnight · Japanese ASMR (2:16)](https://shino369.github.io/japanese-tts-asmr/)
 
 An Agent Skill and zero-dependency Node.js CLI toolkit for generating **local Japanese speech, character lines, narration, and whispered ASMR tracks** with [speech.cpp](https://github.com/nyosegawa/speech.cpp) and [irodori-cpu](https://github.com/nyosegawa/irodori-cpu).
 
