@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Audit Japanese TTS and ASMR takes for clipping, silence, Irodori 50 ms tail cut-offs,
+ * Audit Japanese TTS and ASMR takes for clipping (including pre-downmix stereo channels),
+ * silence, short duration, implausible speaking rate, Irodori 50 ms tail cut-offs,
  * dropped words, and non-verbal ASMR SFX leaks (via speech.cpp Haas-ja-v1.5 or Qwen3-ASR).
  */
 
@@ -14,15 +15,25 @@ const USAGE = `Usage: node scripts/audit-take.mjs <file.wav|dir> [options]
 Options:
   --asr <model|off>      Run speech.cpp ASR (e.g. haas-ja-v1.5, qwen3-asr-0.6b, off)
   --speech <bin>         speech binary path (default: speech)
-  --expected <text>      Expected spoken text (enables ASR coverage check)
+  --expected <text>      Expected spoken text (enables ASR coverage & rate check)
   --nonverbal            Flag any non-empty ASR output as a vocalized SFX leak
-  --min-coverage <0-1>   Minimum expected-character coverage (default: 0.7)
+  --min-coverage <0-1>   Minimum order-sensitive expected coverage (default: 0.7)
   --tail-threshold <dB>  Minimum 50 ms tail RMS drop in dB (default: 35)
   --no-tail-check        Skip the Irodori tail cut-off check (use for Drama 3)
+  --min-duration <sec>   Minimum duration in seconds (default: 0.3)
+  --max-cps <n>          Maximum plausible speaking rate in chars/sec (default: 18)
   --min-rms <dB>         Flag takes quieter than this RMS dBFS (default: -55)
   --json                 Print machine-readable JSON output
   -h, --help             Show this help
 `;
+
+function parseFiniteNumber(raw, name, { min = -Infinity, max = Infinity } = {}) {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < min || num > max) {
+    throw new RangeError(`Invalid ${name}: "${raw}" (expected finite number in [${min}, ${max}])`);
+  }
+  return num;
+}
 
 /** Strip TTS tags, punctuation, and whitespace; fold katakana to hiragana for fair comparison. */
 export function normalizeJa(text) {
@@ -46,15 +57,35 @@ export function normalizeJa(text) {
   return out;
 }
 
+/** Compute Longest Common Subsequence length over Unicode code-point arrays (order-sensitive). */
+function lcsLength(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0 || n === 0) return 0;
+  let prev = new Uint32Array(n + 1);
+  let curr = new Uint32Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    const ai = a[i - 1];
+    for (let j = 1; j <= n; j++) {
+      curr[j] = ai === b[j - 1] ? prev[j - 1] + 1 : Math.max(prev[j], curr[j - 1]);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+    curr.fill(0);
+  }
+  return prev[n];
+}
+
 /**
- * Evaluate ASR transcript against either expected spoken text or non-verbal silence rules.
- * Uses multiset character coverage so minor kanji/kana spelling variants do not cause hard crashes
- * while dropped words and cut endings are flagged reliably.
+ * Evaluate ASR transcript against either expected spoken text (order-sensitive code-point LCS
+ * coverage) or non-verbal silence rules.
  */
 export function checkTranscript(expected, heard, opts = {}) {
   const normHeard = normalizeJa(heard);
+  const heardChars = [...normHeard];
   if (opts.nonverbal) {
-    const leaked = normHeard.length > 0;
+    const leaked = heardChars.length > 0;
     return {
       mode: 'nonverbal',
       passed: !leaked,
@@ -66,7 +97,8 @@ export function checkTranscript(expected, heard, opts = {}) {
   }
 
   const normExpected = normalizeJa(expected);
-  if (!normExpected) {
+  const expectedChars = [...normExpected];
+  if (expectedChars.length === 0) {
     return {
       mode: 'transcribe',
       passed: true,
@@ -77,17 +109,8 @@ export function checkTranscript(expected, heard, opts = {}) {
     };
   }
 
-  const counts = new Map();
-  for (const ch of normHeard) counts.set(ch, (counts.get(ch) ?? 0) + 1);
-  let matched = 0;
-  for (const ch of normExpected) {
-    const left = counts.get(ch) ?? 0;
-    if (left > 0) {
-      matched++;
-      counts.set(ch, left - 1);
-    }
-  }
-  const coverage = matched / normExpected.length;
+  const matched = lcsLength(expectedChars, heardChars);
+  const coverage = matched / expectedChars.length;
   const minCoverage = opts.minCoverage ?? 0.7;
   const passed = coverage >= minCoverage;
   return {
@@ -119,26 +142,51 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
   const readFile = deps.readFile ?? fs.readFile;
   const buf = await readFile(filePath);
   const wav = parseWav(buf);
-  const tailThresholdDb = opts.tailThresholdDb ?? 35;
-  const minRmsDb = opts.minRmsDb ?? -55;
+  const tailThresholdDb = parseFiniteNumber(opts.tailThresholdDb ?? 35, 'tailThresholdDb', {
+    min: 0,
+    max: 120,
+  });
+  const minRmsDb = parseFiniteNumber(opts.minRmsDb ?? -55, 'minRmsDb', { min: -120, max: 0 });
+  const minDurationSec = parseFiniteNumber(opts.minDurationSec ?? 0.3, 'minDurationSec', {
+    min: 0,
+    max: 3600,
+  });
+  const maxCharsPerSec = parseFiniteNumber(opts.maxCharsPerSec ?? 18, 'maxCharsPerSec', {
+    min: 1,
+    max: 200,
+  });
+  const minCoverage = parseFiniteNumber(opts.minCoverage ?? 0.7, 'minCoverage', {
+    min: 0,
+    max: 1,
+  });
   const tailCheckEnabled = opts.tailCheck !== false;
 
   const stats = analyzeAudio(wav.samples, wav.sampleRate, { tailThresholdDb });
+  const clippedSamples = Math.max(wav.sourceClippedSamples ?? 0, stats.clippedSamples);
   const issues = [];
 
-  if (stats.durationSec < 0.1) {
-    issues.push(`audio too short (${stats.durationSec.toFixed(3)} s)`);
+  if (stats.durationSec < minDurationSec) {
+    issues.push(`audio too short (${stats.durationSec.toFixed(3)} s < ${minDurationSec} s)`);
   }
   if (stats.rmsDb < minRmsDb) {
     issues.push(`audio near silent (rms ${stats.rmsDb.toFixed(1)} dBFS < ${minRmsDb} dBFS)`);
   }
-  if (stats.clippedSamples > 0) {
-    issues.push(`clipping detected (${stats.clippedSamples} full-scale samples)`);
+  if (clippedSamples > 0) {
+    issues.push(`clipping detected (${clippedSamples} full-scale samples)`);
   }
   if (tailCheckEnabled && !stats.tailCheck.passed) {
     issues.push(
       `possible cut-off tail (last 50 ms frame only ${stats.tailCheck.dropDb.toFixed(1)} dB below peak frame; need >= ${tailThresholdDb} dB)`
     );
+  }
+  if (!opts.nonverbal && opts.expected && stats.durationSec > 0) {
+    const expectedChars = [...normalizeJa(opts.expected)].length;
+    const cps = expectedChars / stats.durationSec;
+    if (expectedChars >= 4 && cps > maxCharsPerSec) {
+      issues.push(
+        `implausibly fast speech (${cps.toFixed(1)} chars/s > ${maxCharsPerSec} chars/s; possible dropped words)`
+      );
+    }
   }
 
   let asr = null;
@@ -148,7 +196,7 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
     const heard = await runAsr(filePath, { speech: opts.speech, asrModel }, deps);
     asr = checkTranscript(opts.expected ?? '', heard, {
       nonverbal: Boolean(opts.nonverbal),
-      minCoverage: opts.minCoverage ?? 0.7,
+      minCoverage,
     });
     asr.model = asrModel;
     if (!asr.passed && asr.issue) issues.push(asr.issue);
@@ -163,7 +211,7 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
       durationSec: Number(stats.durationSec.toFixed(3)),
       peakDb: Number(stats.peakDb.toFixed(2)),
       rmsDb: Number(stats.rmsDb.toFixed(2)),
-      clippedSamples: stats.clippedSamples,
+      clippedSamples,
       tailDropDb: Number(stats.tailCheck.dropDb.toFixed(2)),
       tailChecked: tailCheckEnabled,
     },
@@ -212,6 +260,16 @@ export function formatAuditReport(results) {
 export async function main(argv, deps = {}) {
   const { flags, positionals } = parseArgs(argv, {
     booleans: ['nonverbal', 'tail-check', 'json', 'help'],
+    values: [
+      'asr',
+      'speech',
+      'expected',
+      'min-coverage',
+      'tail-threshold',
+      'min-duration',
+      'max-cps',
+      'min-rms',
+    ],
     defaults: { speech: 'speech', 'tail-check': true },
   });
   if (flags.help || positionals.length === 0) {
@@ -226,6 +284,8 @@ export async function main(argv, deps = {}) {
     nonverbal: Boolean(flags.nonverbal),
     minCoverage: flags['min-coverage'] !== undefined ? Number(flags['min-coverage']) : 0.7,
     tailThresholdDb: flags['tail-threshold'] !== undefined ? Number(flags['tail-threshold']) : 35,
+    minDurationSec: flags['min-duration'] !== undefined ? Number(flags['min-duration']) : 0.3,
+    maxCharsPerSec: flags['max-cps'] !== undefined ? Number(flags['max-cps']) : 18,
     tailCheck: flags['tail-check'] !== false,
     minRmsDb: flags['min-rms'] !== undefined ? Number(flags['min-rms']) : -55,
   };
@@ -238,9 +298,4 @@ export async function main(argv, deps = {}) {
   return results.every((r) => r.ok) ? 0 : 1;
 }
 
-/* c8 ignore start -- CLI bootstrap */
-runIfMain(import.meta.url, async (argv) => {
-  const code = await main(argv);
-  if (code !== 0) process.exit(code);
-});
-/* c8 ignore stop */
+runIfMain(import.meta.url, main);

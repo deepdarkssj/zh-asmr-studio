@@ -4,28 +4,28 @@
   "clips": [
     {
       "id": "01_welcome",
-      "file": "01_welcome.wav",
+      "file": "../work/takes/01_welcome.wav",
       "gap_ms": 200,
       "fade_in_ms": 20,
       "fade_out_ms": 25
     },
     {
       "id": "02_close_soft",
-      "file": "02_close_soft.wav",
+      "file": "../work/takes/02_close_soft.wav",
       "gap_ms": 600,
       "fade_in_ms": 15,
       "fade_out_ms": 25
     },
     {
       "id": "03_ear_lick_sfx",
-      "file": "03_ear_lick_sfx.wav",
+      "file": "../work/takes/03_ear_lick_sfx.wav",
       "crossfade_ms": 35,
       "gain_db": 2.0,
       "fade_out_ms": 120
     },
     {
       "id": "04_extreme_whisper",
-      "file": "04_extreme_whisper.wav",
+      "file": "../work/takes/04_extreme_whisper.wav",
       "gap_ms": 450,
       "fade_in_ms": 20,
       "fade_out_ms": 3500

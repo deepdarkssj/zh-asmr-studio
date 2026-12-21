@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-An Agent Skill and zero-dependency Node.js CLI toolkit for generating **local Japanese speech, character lines, narration, and whispered ASMR tracks** with [speech.cpp](https://github.com/nyosegawa/speech.cpp) and [irodori-cpu](https://github.com/Aratako/irodori-cpu).
+An Agent Skill and zero-dependency Node.js CLI toolkit for generating **local Japanese speech, character lines, narration, and whispered ASMR tracks** with [speech.cpp](https://github.com/nyosegawa/speech.cpp) and [irodori-cpu](https://github.com/nyosegawa/irodori-cpu).
 
 ## Install as an Agent Skill
 
@@ -35,17 +35,20 @@ Requires **Node.js ≥ 24** and [`speech.cpp`](https://github.com/nyosegawa/spee
 # 1. Build a voice file safely on any OS (including Windows PowerShell)
 node scripts/make-voice.mjs --model irodori-tts-v5 --out voices/echan-irodori.voice.gguf ref.wav
 
-# For Drama 3: auto-transcribe reference WAV with Haas-ja-v1.5
-node scripts/make-voice.mjs --model drama-3-ja --out voices/echan.voice.gguf --auto-transcript ref.wav
+# For Drama-3-Japanese (uses local GGUF path): auto-transcribe reference WAV with Haas-ja-v1.5
+node scripts/make-voice.mjs --model "./models/Drama-3-Japanese-Q4_K.gguf" --out voices/echan.voice.gguf --auto-transcript ref.wav
 
-# 2. Batch-generate an ASMR script with automatic tail-check & Haas QA retry
+# 2. Start a local speech.cpp server with your voice registered (or omit --server to use `speech tts` CLI with manifest `voice_file`)
+speech serve irodori-tts-v5 --port 8199 --add-voice echan=voices/echan-irodori.voice.gguf
+
+# 3. Batch-generate an ASMR script with automatic tail-check & Haas QA retry (manifest paths resolve relative to the manifest)
 node scripts/batch-tts.mjs examples/whisper-asmr.json --out-dir work/takes --server http://127.0.0.1:8199
 
-# 3. Audit a single take or directory of takes (use --nonverbal for ear-licking / chupa takes)
+# 4. Audit a single take or directory of takes (use --nonverbal for ear-licking / chupa takes)
 node scripts/audit-take.mjs work/takes --asr haas-ja-v1.5
 node scripts/audit-take.mjs work/takes/03_ear_lick_sfx.wav --asr haas-ja-v1.5 --nonverbal --no-tail-check
 
-# 4. Assemble takes into a seamless 48 kHz master WAV + timestamped timeline JSON
+# 5. Assemble takes into a seamless 48 kHz master WAV + timestamped timeline JSON
 node scripts/assemble-asmr.mjs examples/timeline.json --out work/master.wav --timeline work/timeline.json
 ```
 

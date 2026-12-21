@@ -12,11 +12,11 @@ const USAGE = `Usage:
   Build a voice file:
     node scripts/make-voice.mjs --model <MODEL> --out <OUT.voice.gguf> <REF.wav...> [options]
 
-  Suggest clean 10-15 s spans from a longer recording (uses ffmpeg silencedetect):
+  Suggest clean 10-15 s voiced spans from a longer recording (uses ffmpeg silencedetect):
     node scripts/make-voice.mjs --detect-spans <IN.wav> [--min-sec 10] [--max-sec 15]
 
 Options:
-  --model <MODEL>         Target speech.cpp model (e.g. irodori-tts-v5, drama-3-ja, haas-ja-v1.5)
+  --model <MODEL>         Target speech.cpp model (e.g. irodori-tts-v5, haas-ja-v1.5, or path to Drama-3-Japanese .gguf)
   --out <FILE>            Output .voice.gguf path
   --transcript <TEXT>     Exact transcript for a Drama 3 reference (repeatable, one per WAV)
   --auto-transcript       Transcribe each reference WAV with --asr before calling speech voice
@@ -57,21 +57,45 @@ export function parseSilences(stderr) {
       pendingStart = null;
     }
   }
+  if (pendingStart !== null) {
+    silences.push({ start: pendingStart, end: Infinity, duration: Infinity });
+  }
   return silences;
+}
+
+/** Compute total silence overlap (in seconds) inside [spanStart, spanEnd]. */
+function silenceOverlapSec(silences, spanStart, spanEnd) {
+  let total = 0;
+  for (const s of silences) {
+    const a = Math.max(spanStart, s.start);
+    const b = Math.min(spanEnd, s.end);
+    if (b > a) total += b - a;
+  }
+  return total;
 }
 
 /**
  * Given detected silences and total duration, group speech stretches into clean candidate spans
- * inside [minSec, maxSec] (ideal for 10-15 s Drama 3 reference recordings).
+ * inside [minSec, maxSec] with sufficient voiced content (rejects all-silent intervals).
  */
 export function suggestCleanSpans(silences, durationSec, opts = {}) {
   const minSec = opts.minSec ?? 10;
   const maxSec = opts.maxSec ?? 15;
-  if (durationSec <= 0) return [];
+  const minVoicedRatio = opts.minVoicedRatio ?? 0.5;
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return [];
+  if (!Number.isFinite(minSec) || !Number.isFinite(maxSec) || minSec <= 0 || maxSec < minSec) {
+    throw new RangeError(`Invalid span bounds: minSec=${minSec}, maxSec=${maxSec}`);
+  }
 
-  // Build pause cut points at the midpoint of every detected silence.
+  const clamped = silences
+    .map((s) => ({
+      start: Math.max(0, Math.min(durationSec, s.start)),
+      end: Math.max(0, Math.min(durationSec, Number.isFinite(s.end) ? s.end : durationSec)),
+    }))
+    .filter((s) => s.end > s.start);
+
   const cuts = [0];
-  for (const s of silences) {
+  for (const s of clamped) {
     const mid = (s.start + s.end) / 2;
     if (mid > cuts[cuts.length - 1] && mid < durationSec) {
       cuts.push(Number(mid.toFixed(3)));
@@ -85,23 +109,26 @@ export function suggestCleanSpans(silences, durationSec, opts = {}) {
   let i = 0;
   while (i < cuts.length - 1) {
     const start = cuts[i];
-    let bestJ = -1;
+    let best = null;
     for (let j = i + 1; j < cuts.length; j++) {
-      const len = cuts[j] - start;
-      if (len >= minSec && len <= maxSec) {
-        bestJ = j;
-      } else if (len > maxSec) {
-        break;
+      const end = cuts[j];
+      const len = end - start;
+      if (len > maxSec) break;
+      if (len >= minSec) {
+        const voicedSec = Math.max(0, len - silenceOverlapSec(clamped, start, end));
+        if (voicedSec >= len * minVoicedRatio) {
+          best = { j, end, len, voicedSec };
+        }
       }
     }
-    if (bestJ !== -1) {
-      const end = cuts[bestJ];
+    if (best) {
       spans.push({
         start: Number(start.toFixed(3)),
-        end: Number(end.toFixed(3)),
-        duration: Number((end - start).toFixed(3)),
+        end: Number(best.end.toFixed(3)),
+        duration: Number(best.len.toFixed(3)),
+        voicedSec: Number(best.voicedSec.toFixed(3)),
       });
-      i = bestJ;
+      i = best.j;
     } else {
       i++;
     }
@@ -119,9 +146,21 @@ export function buildVoiceArgs(opts) {
   if (opts.lufs !== undefined && opts.keepLoudness) {
     throw new Error('Cannot combine --lufs and --keep-loudness');
   }
+  if (
+    opts.lufs !== undefined &&
+    (!Number.isFinite(opts.lufs) || opts.lufs < -60 || opts.lufs > 0)
+  ) {
+    throw new RangeError(`Invalid --lufs value: ${opts.lufs} (expected finite number in [-60, 0])`);
+  }
 
   const wavInputs = opts.inputs.filter((p) => p.toLowerCase().endsWith('.wav'));
   const transcripts = opts.transcripts ?? [];
+  const isDrama = /drama/i.test(opts.model);
+  if (isDrama && wavInputs.length > 0 && transcripts.length === 0) {
+    throw new Error(
+      'Drama 3 models require exact --transcript text for each WAV (or pass --auto-transcript)'
+    );
+  }
   if (transcripts.length > 0 && transcripts.length !== wavInputs.length) {
     throw new Error(
       `Expected ${wavInputs.length} --transcript value(s) (one per WAV), got ${transcripts.length}`
@@ -132,15 +171,22 @@ export function buildVoiceArgs(opts) {
   if (opts.lufs !== undefined) args.push('--lufs', String(opts.lufs));
   if (opts.keepLoudness) args.push('--keep-loudness');
   for (const t of transcripts) args.push('--transcript', t);
-  for (const s of opts.speakers ?? []) args.push('--speaker', String(s));
+  for (const s of opts.speakers ?? []) {
+    const spk = Number(s);
+    if (!Number.isInteger(spk) || spk < 0) {
+      throw new RangeError(`Invalid --speaker index: "${s}" (expected non-negative integer)`);
+    }
+    args.push('--speaker', String(spk));
+  }
   if (opts.device) args.push('--device', opts.device);
   return args;
 }
 
-/** Read WAV reference durations and enforce model-specific duration limits (e.g. Haas 0.5-60 s). */
+/** Read WAV reference durations and enforce model-specific duration bounds. */
 export async function validateReferenceDurations(inputs, model, deps = {}) {
   const readFile = deps.readFile ?? fs.readFile;
   const isHaas = /haas-ja-v1\.5/i.test(model);
+  const isDrama = /drama/i.test(model);
   const checked = [];
   for (const file of inputs) {
     if (!file.toLowerCase().endsWith('.wav')) continue;
@@ -148,6 +194,11 @@ export async function validateReferenceDurations(inputs, model, deps = {}) {
     if (isHaas && (wav.durationSec < 0.5 || wav.durationSec > 60)) {
       throw new Error(
         `Haas-ja-v1.5 requires reference recordings between 0.5 and 60 s (${file} is ${wav.durationSec.toFixed(2)} s)`
+      );
+    }
+    if (isDrama && (wav.durationSec < 1 || wav.durationSec > 30)) {
+      throw new Error(
+        `Drama 3 reference recordings should be between 1 and 30 s (${file} is ${wav.durationSec.toFixed(2)} s; 10-15 s recommended)`
       );
     }
     checked.push({
@@ -185,6 +236,9 @@ export async function detectSpans(filePath, opts = {}, deps = {}) {
 
 /** Run the full voice build flow (duration validation, optional ASR auto-transcript, speech voice). */
 export async function makeVoice(opts, deps = {}) {
+  if (opts.autoTranscript && Array.isArray(opts.transcripts) && opts.transcripts.length > 0) {
+    throw new Error('Cannot combine --auto-transcript with manual --transcript values');
+  }
   const exec = deps.execFile ?? execFileAsync;
   const speechBin = opts.speech ?? 'speech';
   const durations = await validateReferenceDurations(opts.inputs, opts.model, deps);
@@ -209,6 +263,18 @@ export async function makeVoice(opts, deps = {}) {
 export async function main(argv, deps = {}) {
   const { flags, positionals } = parseArgs(argv, {
     booleans: ['auto-transcript', 'keep-loudness', 'json', 'help'],
+    values: [
+      'model',
+      'out',
+      'asr',
+      'lufs',
+      'device',
+      'speech',
+      'ffmpeg',
+      'detect-spans',
+      'min-sec',
+      'max-sec',
+    ],
     repeatable: ['transcript', 'speaker'],
     defaults: { asr: 'haas-ja-v1.5', device: 'cpu', speech: 'speech', ffmpeg: 'ffmpeg' },
   });
@@ -233,7 +299,9 @@ export async function main(argv, deps = {}) {
       flags.json
         ? JSON.stringify(res, null, 2)
         : `Found ${res.spans.length} clean span(s) in ${res.file} (${res.durationSec}s):\n` +
-            res.spans.map((s) => `  ${s.start}s .. ${s.end}s (${s.duration}s)`).join('\n')
+            res.spans
+              .map((s) => `  ${s.start}s .. ${s.end}s (${s.duration}s, voiced ${s.voicedSec}s)`)
+              .join('\n')
     );
     return 0;
   }
@@ -268,9 +336,4 @@ export async function main(argv, deps = {}) {
   return 0;
 }
 
-/* c8 ignore start -- CLI bootstrap */
-runIfMain(import.meta.url, async (argv) => {
-  const code = await main(argv);
-  if (code !== 0) process.exit(code);
-});
-/* c8 ignore stop */
+runIfMain(import.meta.url, main);

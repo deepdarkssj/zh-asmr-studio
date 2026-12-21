@@ -9,92 +9,137 @@ import {
 } from '../audit-take.mjs';
 import { encodeWav } from '../lib/wav.mjs';
 
-function makeCleanWav(sampleRate = 16000) {
-  const samples = new Float32Array(sampleRate); // 1.0 s: 0.8 s tone + 0.2 s silence tail
-  for (let i = 0; i < Math.round(sampleRate * 0.8); i++) {
+function makeCleanWav(sampleRate = 16000, durationSec = 1.0) {
+  const n = Math.round(sampleRate * durationSec);
+  const samples = new Float32Array(n);
+  for (let i = 0; i < Math.round(n * 0.75); i++) {
     samples[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
   }
   return encodeWav(samples, sampleRate);
 }
 
 function makeCutoffWav(sampleRate = 16000) {
-  const samples = new Float32Array(sampleRate); // full 1.0 s loud tone, no silence tail
+  const samples = new Float32Array(sampleRate);
   for (let i = 0; i < samples.length; i++) {
     samples[i] = 0.3 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
   }
   return encodeWav(samples, sampleRate);
 }
 
-describe('normalizeJa and checkTranscript', () => {
+describe('normalizeJa and order-sensitive checkTranscript', () => {
   test('should strip tags, punctuation, and fold katakana to hiragana', () => {
     expect(normalizeJa('<whisper>[soft] テスト、おはよう〜！</whisper>')).toBe('てすとおはよう');
     expect(normalizeJa('<|speaker:0|>こんにちは。')).toBe('こんにちは');
     expect(normalizeJa('')).toBe('');
   });
 
-  test('should detect non-verbal ASMR SFX leaks and pass silent transcripts', () => {
-    const clean = checkTranscript('', '  ', { nonverbal: true });
-    expect(clean.passed).toBe(true);
-    expect(clean.issue).toBeNull();
+  test('should use order-sensitive code-point LCS coverage (handles surrogate pairs & reversals)', () => {
+    // Reversed phrase must not score 100%
+    const reversed = checkTranscript('あいうえお', 'おえういあ', { minCoverage: 0.7 });
+    expect(reversed.passed).toBe(false);
+    expect(reversed.coverage).toBeCloseTo(0.2, 2);
 
+    // Supplementary-plane kanji (surrogate pair) must score 100%, not 50%
+    const surrogate = checkTranscript('𠮷野家', '𠮷野家', { minCoverage: 0.9 });
+    expect(surrogate.passed).toBe(true);
+    expect(surrogate.coverage).toBe(1);
+
+    // Non-verbal screening
+    expect(checkTranscript('', '  ', { nonverbal: true }).passed).toBe(true);
     const leaked = checkTranscript('', 'れろれろ', { nonverbal: true });
     expect(leaked.passed).toBe(false);
     expect(leaked.issue).toMatch(/non-verbal leak/);
-  });
 
-  test('should check expected transcript coverage and handle empty expected text', () => {
-    const pass = checkTranscript('おやすみ、おじさん。', 'おやすみおじさん');
-    expect(pass.passed).toBe(true);
-    expect(pass.coverage).toBe(1);
-
-    const fail = checkTranscript('今日もよく頑張ったね、おやすみなさい。', '今日も', {
-      minCoverage: 0.7,
-    });
-    expect(fail.passed).toBe(false);
-    expect(fail.issue).toMatch(/ASR coverage/);
-
-    const transcribeOnly = checkTranscript('', 'おはよう');
-    expect(transcribeOnly.passed).toBe(true);
-    expect(transcribeOnly.mode).toBe('transcribe');
+    // Transcribe-only mode
+    expect(checkTranscript('', 'おはよう').mode).toBe('transcribe');
   });
 });
 
 describe('auditTake and auditTarget', () => {
-  test('should pass clean take and flag cut-off, silence, clipping, and short audio', async () => {
+  test('should flag short (<0.3s), silent, cut-off, stereo-clipped, and implausibly fast takes', async () => {
     const cleanWav = makeCleanWav();
-    const ok = await auditTake('clean.wav', {}, { readFile: async () => cleanWav });
-    expect(ok.ok).toBe(true);
-    expect(ok.issues).toEqual([]);
+    expect((await auditTake('clean.wav', {}, { readFile: async () => cleanWav })).ok).toBe(true);
 
+    // 0.2s take is now rejected (< 0.3s default), and silent take rejected
+    const shortRes = await auditTake(
+      'short.wav',
+      {},
+      { readFile: async () => makeCleanWav(16000, 0.2) }
+    );
+    expect(shortRes.ok).toBe(false);
+    expect(shortRes.issues.join(' ')).toMatch(/too short/);
+
+    const silentRes = await auditTake(
+      'silent.wav',
+      {},
+      { readFile: async () => encodeWav(new Float32Array(8000), 16000) }
+    );
+    expect(silentRes.ok).toBe(false);
+    expect(silentRes.issues.join(' ')).toMatch(/near silent/);
+
+    // CLI main returns 1 when take fails
+    expect(
+      await main(['cut.wav'], {
+        readFile: async () => makeCutoffWav(),
+        stat: async () => ({ isDirectory: () => false }),
+        log: vi.fn(),
+      })
+    ).toBe(1);
+
+    // Cut-off vs Drama (--no-tail-check)
     const cutoffWav = makeCutoffWav();
-    const cut = await auditTake('cut.wav', {}, { readFile: async () => cutoffWav });
-    expect(cut.ok).toBe(false);
-    expect(cut.issues.join(' ')).toMatch(/cut-off tail/);
+    expect((await auditTake('cut.wav', {}, { readFile: async () => cutoffWav })).ok).toBe(false);
+    expect(
+      (await auditTake('cut.wav', { tailCheck: false }, { readFile: async () => cutoffWav })).ok
+    ).toBe(true);
 
-    // Drama 3 disables tail check
-    const dramaOk = await auditTake(
-      'cut.wav',
-      { tailCheck: false },
-      { readFile: async () => cutoffWav }
+    // Implausibly fast speech (> 18 chars/s)
+    const fastRes = await auditTake(
+      'fast.wav',
+      { asr: 'off', expected: 'あいうえおかきくけこさしすせそたちつてとなにぬねの' },
+      { readFile: async () => makeCleanWav(16000, 0.5) }
     );
-    expect(dramaOk.ok).toBe(true);
+    expect(fastRes.ok).toBe(false);
+    expect(fastRes.issues.join(' ')).toMatch(/implausibly fast/);
 
-    // Silent + short + clipped
-    const tiny = encodeWav(new Float32Array(100), 16000);
-    const tinyRes = await auditTake('tiny.wav', {}, { readFile: async () => tiny });
-    expect(tinyRes.issues.join(' ')).toMatch(/too short/);
-    expect(tinyRes.issues.join(' ')).toMatch(/near silent/);
-
-    const clipped = encodeWav(new Float32Array(4000).fill(1.0), 16000);
-    const clipRes = await auditTake(
-      'clip.wav',
-      { tailCheck: false },
-      { readFile: async () => clipped }
+    // Stereo WAV clipped on left channel only (downmix is 0.5, must still flag clipping!)
+    const fmt = Buffer.alloc(16);
+    fmt.writeUInt16LE(1, 0);
+    fmt.writeUInt16LE(2, 2);
+    fmt.writeUInt32LE(16000, 4);
+    fmt.writeUInt32LE(16000 * 4, 8);
+    fmt.writeUInt16LE(4, 12);
+    fmt.writeUInt16LE(16, 14);
+    const frames = 16000;
+    const data = Buffer.alloc(frames * 4);
+    for (let i = 0; i < 8000; i++) data.writeInt16LE(i === 100 ? 32767 : 8000, i * 4);
+    const body = Buffer.concat([
+      Buffer.from('WAVEfmt ', 'ascii'),
+      Buffer.from([16, 0, 0, 0]),
+      fmt,
+      Buffer.from('data', 'ascii'),
+      Buffer.alloc(4),
+      data,
+    ]);
+    body.writeUInt32LE(data.length, 32);
+    const hdr = Buffer.alloc(8);
+    hdr.write('RIFF', 0);
+    hdr.writeUInt32LE(body.length, 4);
+    const stereoClip = await auditTake(
+      'st.wav',
+      {},
+      { readFile: async () => Buffer.concat([hdr, body]) }
     );
-    expect(clipRes.issues.join(' ')).toMatch(/clipping/);
+    expect(stereoClip.ok).toBe(false);
+    expect(stereoClip.issues.join(' ')).toMatch(/clipping/);
+
+    // Invalid threshold throws RangeError
+    await expect(
+      auditTake('x.wav', { minRmsDb: Number.NaN }, { readFile: async () => cleanWav })
+    ).rejects.toThrow(RangeError);
   });
 
-  test('should run ASR check for expected text and nonverbal leak screening', async () => {
+  test('should run ASR checks and skip ASR when --asr off is explicit', async () => {
     const cleanWav = makeCleanWav();
     const execFile = vi.fn().mockResolvedValue({ stdout: 'れろれろ\n', stderr: '' });
     const res = await auditTake(
@@ -104,7 +149,6 @@ describe('auditTake and auditTarget', () => {
     );
     expect(execFile).toHaveBeenCalledWith('speech', ['asr', 'haas-ja-v1.5', 'sfx.wav']);
     expect(res.ok).toBe(false);
-    expect(res.asr.model).toBe('haas-ja-v1.5');
 
     const execFile2 = vi.fn().mockResolvedValue({ stdout: 'おはよう\n', stderr: '' });
     const res2 = await auditTake(
@@ -115,7 +159,16 @@ describe('auditTake and auditTarget', () => {
     expect(res2.ok).toBe(true);
     expect(formatAuditReport([res, res2])).toContain('Summary: 1/2 passed');
 
-    // Explicit --asr off skips ASR even when expected text is supplied
+    // Expected-text ASR failure recorded in issues
+    const execFail = vi.fn().mockResolvedValue({ stdout: '\n', stderr: '' });
+    const resFail = await auditTake(
+      'hi.wav',
+      { asr: 'haas-ja-v1.5', expected: 'こんにちは、おやすみなさい。' },
+      { readFile: async () => cleanWav, execFile: execFail }
+    );
+    expect(resFail.ok).toBe(false);
+    expect(resFail.issues.join(' ')).toMatch(/ASR coverage/);
+
     const execOff = vi.fn();
     const resOff = await auditTake(
       'hi.wav',
@@ -123,70 +176,49 @@ describe('auditTake and auditTarget', () => {
       { readFile: async () => cleanWav, execFile: execOff }
     );
     expect(resOff.ok).toBe(true);
-    expect(resOff.asr).toBeUndefined();
     expect(execOff).not.toHaveBeenCalled();
   });
 
-  test('should audit directories of WAVs and handle CLI main cleanly', async () => {
-    const cleanWav = makeCleanWav();
-    const deps = {
-      readFile: async () => cleanWav,
-      stat: async () => ({ isDirectory: () => true }),
-      readdir: async () => ['b.wav', 'notes.txt', 'a.wav'],
-      log: vi.fn(),
-    };
-    const results = await auditTarget('/takes', {}, deps);
-    expect(results.map((r) => r.file)).toEqual([
-      expect.stringContaining('a.wav'),
-      expect.stringContaining('b.wav'),
-    ]);
-
-    await expect(
-      auditTarget('/empty', {}, { ...deps, readdir: async () => ['readme.md'] })
-    ).rejects.toThrow(/No .wav files/);
-
-    expect(await main(['--help'], { log: deps.log })).toBe(0);
-    expect(await main([], { log: deps.log })).toBe(2);
-
-    const singleLog = vi.fn();
-    const code = await main(
-      ['clean.wav', '--json', '--tail-threshold=30', '--min-coverage=0.8', '--min-rms=-60'],
-      {
-        readFile: async () => cleanWav,
-        stat: async () => ({ isDirectory: () => false }),
-        log: singleLog,
-      }
-    );
-    expect(code).toBe(0);
-    expect(JSON.parse(singleLog.mock.calls[0][0]).ok).toBe(true);
-
-    const failCode = await main(['cut.wav'], {
-      readFile: async () => makeCutoffWav(),
-      stat: async () => ({ isDirectory: () => false }),
-      log: vi.fn(),
-    });
-    expect(failCode).toBe(1);
-  });
-
-  test('should audit real WAV files on disk using default fs helpers', async () => {
+  test('should audit real WAV directories and CLI main options cleanly', async () => {
     const fs = await import('node:fs/promises');
     const os = await import('node:os');
     const path = await import('node:path');
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-audit-'));
     try {
-      const cleanPath = path.join(dir, 'ok.wav');
-      const cleanPath2 = path.join(dir, 'ok2.wav');
-      await fs.writeFile(cleanPath, makeCleanWav());
-      await fs.writeFile(cleanPath2, makeCleanWav());
+      await fs.writeFile(path.join(dir, 'a.wav'), makeCleanWav());
+      await fs.writeFile(path.join(dir, 'b.wav'), makeCleanWav());
       const log = vi.fn();
-      const code = await main([dir], { log });
-      expect(code).toBe(0);
-      expect(log.mock.calls[0][0]).toContain('[PASS] ok.wav');
-
+      expect(await main(['--help'], { log })).toBe(0);
+      expect(await main([], { log })).toBe(2);
+      expect(await main([dir], { log })).toBe(0);
       const jsonLog = vi.fn();
-      const jsonCode = await main([dir, '--json'], { log: jsonLog });
-      expect(jsonCode).toBe(0);
+      expect(
+        await main(
+          [
+            dir,
+            '--json',
+            '--tail-threshold=30',
+            '--min-coverage=0.8',
+            '--min-duration=0.2',
+            '--max-cps=20',
+            '--min-rms=-60',
+          ],
+          { log: jsonLog }
+        )
+      ).toBe(0);
       expect(JSON.parse(jsonLog.mock.calls[0][0])).toHaveLength(2);
+
+      // Single-file --json returns object (not array)
+      const singleJson = vi.fn();
+      expect(await main([path.join(dir, 'a.wav'), '--json'], { log: singleJson })).toBe(0);
+      expect(JSON.parse(singleJson.mock.calls[0][0]).ok).toBe(true);
+
+      const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-empty-'));
+      try {
+        await expect(auditTarget(emptyDir)).rejects.toThrow(/No .wav files/);
+      } finally {
+        await fs.rm(emptyDir, { recursive: true, force: true });
+      }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

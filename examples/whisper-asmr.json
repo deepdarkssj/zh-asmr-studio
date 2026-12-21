@@ -2,7 +2,7 @@
   "defaults": {
     "model": "irodori-tts-v5",
     "voice": "echan",
-    "voice_file": "voices/echan-irodori.voice.gguf",
+    "voice_file": "../voices/echan-irodori.voice.gguf",
     "asr": "haas-ja-v1.5",
     "tail_check": true,
     "max_retries": 3,

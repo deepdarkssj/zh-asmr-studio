@@ -1,12 +1,15 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
 import {
   buildCliTtsArgs,
-  buildContinuationWav,
+  buildContinuation,
   buildHttpPayload,
   main,
   runBatch,
   synthesizeAttempt,
+  validateRetryConfig,
   validateScriptManifest,
 } from '../batch-tts.mjs';
 import { encodeWav, parseWav } from '../lib/wav.mjs';
@@ -20,62 +23,78 @@ function makeWav(sec = 1, sampleRate = 16000) {
   return encodeWav(s, sampleRate);
 }
 
-describe('batch-tts helpers', () => {
-  test('should validate script manifests and reject duplicate or unsafe ids', () => {
+describe('batch-tts validation and builders', () => {
+  test('should reject case collisions, Windows reserved names, control chars, and invalid retry config', () => {
     expect(() => validateScriptManifest(null)).toThrow(/JSON object/);
     expect(() => validateScriptManifest({ lines: [] })).toThrow(/non-empty/);
     expect(() => validateScriptManifest({ lines: [{ text: 'a' }] })).toThrow(/"id"/);
     expect(() => validateScriptManifest({ lines: [{ id: '../evil', text: 'a' }] })).toThrow(
-      /path-unsafe/
+      /portable filename/
+    );
+    expect(() => validateScriptManifest({ lines: [{ id: 'CON', text: 'a' }] })).toThrow(
+      /portable filename/
+    );
+    expect(() => validateScriptManifest({ lines: [{ id: 'a\u0007', text: 'a' }] })).toThrow(
+      /portable filename/
     );
     expect(() =>
       validateScriptManifest({
         lines: [
-          { id: 'a', text: '1' },
-          { id: 'a', text: '2' },
+          { id: 'Take', text: '1' },
+          { id: 'take', text: '2' },
         ],
       })
-    ).toThrow(/Duplicate/);
+    ).toThrow(/case-insensitive collision/);
     expect(() => validateScriptManifest({ lines: [{ id: 'a', text: '   ' }] })).toThrow(/"text"/);
+
+    expect(() => validateRetryConfig('bad', 1, 'x')).toThrow(RangeError);
+    expect(() => validateRetryConfig(Infinity, 1, 'x')).toThrow(RangeError);
+    expect(() => validateRetryConfig(2, Number.MAX_SAFE_INTEGER, 'x')).toThrow(RangeError);
   });
 
-  test('should build trimmed continuation WAV, HTTP payloads, and CLI args', () => {
-    const longWav = makeWav(20, 16000);
-    const trimmed = buildContinuationWav(longWav, 5);
-    expect(parseWav(trimmed).durationSec).toBeCloseTo(5, 2);
+  test('should enforce continuation audio/transcript alignment and forward codec_decoder', () => {
+    const shortWav = makeWav(5, 16000);
+    const aligned = buildContinuation(shortWav, '短いセリフ', { maxSec: 12 });
+    expect(aligned.text).toBe('短いセリフ');
+
+    // Longer than maxSec WITHOUT continuationText must fail instead of silently misaligning!
+    const longWav = makeWav(15, 16000);
+    expect(() => buildContinuation(longWav, '長い全体のセリフ', { maxSec: 12 })).toThrow(
+      /continuation_text/
+    );
+
+    // Explicit continuationText trims cleanly
+    const trimmed = buildContinuation(longWav, '長い全体のセリフ', {
+      maxSec: 5,
+      continuationText: '末尾5秒のセリフ',
+    });
+    expect(parseWav(trimmed.wavBuffer).durationSec).toBeCloseTo(5, 2);
+    expect(trimmed.text).toBe('末尾5秒のセリフ');
 
     const payload = buildHttpPayload(
       {
         id: 'l1',
-        model: 'irodori-tts-v5',
+        model: 'irodori-tts-v5-pdd4',
         voice: 'echan',
         text: 'おはよう',
-        instructions: 'gentle',
+        codec_decoder: 'w768-48k',
         cfg_scale_tag: 8.1,
       },
       42,
-      { wavBuffer: trimmed, text: '前のセリフ' }
+      trimmed
     );
-    expect(payload).toMatchObject({
-      input: 'おはよう',
-      voice: 'echan',
-      model: 'irodori-tts-v5',
-      seed: 42,
-      instructions: 'gentle',
-      cfg_scale_tag: 8.1,
-      original_text: '前のセリフ',
-    });
-    expect(typeof payload.original_audio).toBe('string');
+    expect(payload.codec_decoder).toBe('w768-48k');
+    expect(payload.original_text).toBe('末尾5秒のセリフ');
 
     const cliArgs = buildCliTtsArgs(
       {
         id: 'l1',
-        model: 'irodori-tts-v5',
+        model: 'irodori-tts-v5-pdd4',
         voice: 'echan',
         voice_file: 'echan.voice.gguf',
+        codec_decoder: 'w768-48k',
         text: 'おはよう',
         cfg_scale_tag: 8.1,
-        instructions: 'soft',
       },
       42,
       'out.wav',
@@ -83,173 +102,331 @@ describe('batch-tts helpers', () => {
       'cont.wav',
       '前'
     );
-    expect(cliArgs).toContain('--add-voice');
-    expect(cliArgs).toContain('--cfg-scale-tag');
+    expect(cliArgs).toContain('--codec-decoder');
     expect(cliArgs).toContain('--original-audio');
-    expect(cliArgs[cliArgs.length - 1]).toBe('おはよう');
-
-    const noVoiceFileArgs = buildCliTtsArgs(
+    const voiceOnlyArgs = buildCliTtsArgs(
       { id: 'l2', model: 'irodori-tts-v5', voice: 'none', text: 'テスト' },
       7,
       'out.wav',
       '/proj'
     );
-    expect(noVoiceFileArgs).toContain('--voice');
+    expect(voiceOnlyArgs).toContain('--voice');
     expect(() => buildCliTtsArgs({ id: 'l3', text: 'hi' }, 1, 'o.wav', '/proj')).toThrow(/model/);
   });
+});
 
-  test('should synthesize via HTTP and CLI and handle HTTP errors', async () => {
+describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
+  test('should enforce HTTP response size cap, validate WAV, inspect X-Speech-Stop, and handle CLI exit 3', async () => {
     const wav = makeWav(1);
     const written = new Map();
     const writeFile = async (p, buf) => written.set(p, buf);
 
-    const fetchOk = vi.fn().mockResolvedValue({
-      ok: true,
-      arrayBuffer: async () => wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength),
+    // Streamed HTTP response under limit succeeds; over limit fails cleanly
+    const okStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(wav.subarray(0, 200)));
+        controller.enqueue(new Uint8Array(wav.subarray(200)));
+        controller.close();
+      },
     });
-    await synthesizeAttempt(
-      { id: 'a', text: 'こんにちは' },
+    const streamOk = await synthesizeAttempt(
+      { id: 'a', text: 'hi' },
       1,
       'a.wav',
-      { server: 'http://127.0.0.1:8199/', baseDir: '/proj' },
-      { fetch: fetchOk, writeFile }
+      { server: 'http://127.0.0.1:8199', baseDir: '/proj' },
+      { fetch: vi.fn().mockResolvedValue({ ok: true, body: okStream }), writeFile }
     );
-    expect(fetchOk).toHaveBeenCalledWith(
-      'http://127.0.0.1:8199/v1/audio/speech',
-      expect.objectContaining({ method: 'POST' })
-    );
-    expect(written.get('a.wav')).toBeInstanceOf(Buffer);
+    expect(streamOk.stop).toBe('complete');
 
-    const fetchFail = vi
-      .fn()
-      .mockResolvedValue({ ok: false, status: 500, text: async () => 'err' });
+    // Streamed HTTP response exceeding maxBytes fails cleanly
+    const bigStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(2048));
+        controller.close();
+      },
+    });
     await expect(
       synthesizeAttempt(
-        { id: 'a', text: 'こんにちは' },
+        { id: 'a', text: 'hi' },
+        1,
+        'a.wav',
+        { server: 'http://127.0.0.1:8199', maxBytes: 1024, baseDir: '/proj' },
+        { fetch: vi.fn().mockResolvedValue({ ok: true, body: bigStream }), writeFile }
+      )
+    ).rejects.toThrow(/byte limit/);
+
+    // Non-streamed arrayBuffer over maxBytes and res.text() error fallback
+    await expect(
+      synthesizeAttempt(
+        { id: 'a', text: 'hi' },
+        1,
+        'a.wav',
+        { server: 'http://127.0.0.1:8199', maxBytes: 100, baseDir: '/proj' },
+        {
+          fetch: vi.fn().mockResolvedValue({
+            ok: true,
+            arrayBuffer: async () =>
+              wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength),
+          }),
+          writeFile,
+        }
+      )
+    ).rejects.toThrow(/byte limit/);
+
+    await expect(
+      synthesizeAttempt(
+        { id: 'a', text: 'hi' },
         1,
         'a.wav',
         { server: 'http://127.0.0.1:8199', baseDir: '/proj' },
-        { fetch: fetchFail, writeFile }
+        {
+          fetch: vi.fn().mockResolvedValue({ ok: false, status: 502, text: async () => 'bad gw' }),
+          writeFile,
+        }
       )
-    ).rejects.toThrow(/HTTP 500/);
+    ).rejects.toThrow(/HTTP 502/);
 
-    // CLI mode with continuation temp file cleanup
-    const execFile = vi.fn().mockResolvedValue({ stdout: '', stderr: '' });
-    const unlink = vi.fn().mockResolvedValue(undefined);
-    await synthesizeAttempt(
+    // HTTP error body (streamed) fails cleanly
+    const errStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from('bad request'));
+        controller.close();
+      },
+    });
+    await expect(
+      synthesizeAttempt(
+        { id: 'a', text: 'hi' },
+        1,
+        'a.wav',
+        { server: 'http://127.0.0.1:8199', baseDir: '/proj' },
+        { fetch: vi.fn().mockResolvedValue({ ok: false, status: 400, body: errStream }), writeFile }
+      )
+    ).rejects.toThrow(/HTTP 400/);
+
+    // HTTP error body (streamed, oversized -> truncated message)
+    const hugeErrStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(8192));
+        controller.close();
+      },
+    });
+    await expect(
+      synthesizeAttempt(
+        { id: 'a', text: 'hi' },
+        1,
+        'a.wav',
+        { server: 'http://127.0.0.1:8199', baseDir: '/proj' },
+        {
+          fetch: vi.fn().mockResolvedValue({ ok: false, status: 500, body: hugeErrStream }),
+          writeFile,
+        }
+      )
+    ).rejects.toThrow(/truncated/);
+
+    // HTTP X-Speech-Stop: model_limit reported back
+    const resLimit = await synthesizeAttempt(
+      { id: 'a', text: 'hi' },
+      1,
+      'a.wav',
+      { server: 'http://127.0.0.1:8199', baseDir: '/proj' },
+      {
+        fetch: vi.fn().mockResolvedValue({
+          ok: true,
+          headers: { get: () => 'model_limit' },
+          arrayBuffer: async () =>
+            wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength),
+        }),
+        writeFile,
+      }
+    );
+    expect(resLimit.stop).toBe('model_limit');
+
+    // CLI exit code 3 -> model_limit + private mkdtemp cleanup
+    const execCli = vi.fn().mockResolvedValue({ stdout: '', stderr: '', exitCode: 3 });
+    const rm = vi.fn().mockResolvedValue(undefined);
+    const mkdtemp = vi.fn().mockResolvedValue('/tmp/jtts-cont-xyz');
+    const cliRes = await synthesizeAttempt(
       { id: 'b', model: 'irodori-tts-v5', text: '続き' },
       2,
       'b.wav',
       { baseDir: '/proj', continuation: { wavBuffer: wav, text: '前' } },
-      { execFile, writeFile, unlink }
+      { execFile: execCli, writeFile, mkdtemp, rm }
     );
-    expect(execFile).toHaveBeenCalledWith('speech', expect.arrayContaining(['--original-audio']));
-    expect(unlink).toHaveBeenCalledWith('b.wav.cont.wav');
+    expect(cliRes.stop).toBe('model_limit');
+    expect(rm).toHaveBeenCalledWith('/tmp/jtts-cont-xyz', { recursive: true, force: true });
+
+    // CLI normal exit 0 without continuation
+    const execCliOk = vi.fn().mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
+    const cliOk = await synthesizeAttempt(
+      { id: 'c', model: 'irodori-tts-v5', text: 'テスト' },
+      3,
+      'c.wav',
+      { baseDir: '/proj' },
+      { execFile: execCliOk, writeFile }
+    );
+    expect(cliOk.stop).toBe('complete');
   });
 
-  test('should retry failed takes, support continuation, --no-audit, and CLI main', async () => {
-    const wav = makeWav(1);
-    const manifestJson = JSON.stringify({
-      defaults: { model: 'irodori-tts-v5', voice: 'echan', max_retries: 2 },
-      lines: [
-        { id: '01_intro', text: 'おかえり。', seed: 10 },
-        { id: '02_cont', text: 'ゆっくり休んでね。', continue_from: '01_intro', nonverbal: true },
-      ],
-    });
-    const store = new Map();
-    const deps = {
-      readFile: async (p, enc) => {
-        if (enc === 'utf8') return manifestJson;
-        return store.get(p) ?? wav;
-      },
-      writeFile: async (p, data) => {
-        store.set(p, data);
-      },
-      copyFile: async (src, dst) => {
-        store.set(dst, store.get(src) ?? wav);
-      },
-      mkdir: vi.fn().mockResolvedValue(undefined),
-      execFile: vi.fn().mockResolvedValue({ stdout: '', stderr: '' }),
-      unlink: vi.fn().mockResolvedValue(undefined),
-      auditTake: vi
-        .fn()
-        .mockResolvedValueOnce({ ok: false, issues: ['cut-off'] }) // 01_intro attempt 1 fails
-        .mockResolvedValueOnce({ ok: true, issues: [] }) // 01_intro attempt 2 passes
-        .mockResolvedValueOnce({ ok: true, issues: [] }), // 02_cont attempt 1 passes
-    };
-
-    const summary = await runBatch('/proj/script.json', { outDir: '/proj/out' }, deps);
-    expect(summary.passed).toBe(2);
-    expect(summary.lines[0].seed).toBe(11);
-    expect(summary.lines[0].attempts).toBe(2);
-    expect(summary.lines[1].ok).toBe(true);
-    expect(store.has(path.join(path.resolve('/proj/out'), 'summary.json'))).toBe(true);
-
-    // Invalid continue_from reference fails clearly
-    const badManifest = JSON.stringify({
-      lines: [{ id: 'a', text: 'hi', continue_from: 'missing' }],
-    });
-    await expect(
-      runBatch(
-        '/proj/bad.json',
-        { outDir: '/proj/out' },
-        { ...deps, readFile: async () => badManifest }
-      )
-    ).rejects.toThrow(/continue_from="missing"/);
-
-    // --no-audit & CLI main paths
-    const log = vi.fn();
-    expect(await main(['--help'], { log })).toBe(0);
-    expect(await main([], { log })).toBe(2);
-    expect(
-      await main(['/proj/script.json', '--out-dir', '/proj/out', '--no-audit', '--json'], {
-        ...deps,
-        log,
-      })
-    ).toBe(0);
-
-    // All retries fail -> exit code 1
-    const failAudit = vi.fn().mockResolvedValue({ ok: false, issues: ['still failing'] });
-    expect(
-      await main(['/proj/script.json', '--out-dir', '/proj/out', '--max-retries=1'], {
-        ...deps,
-        auditTake: failAudit,
-        log,
-      })
-    ).toBe(1);
-  });
-
-  test('should run end-to-end on real temp directory with mocked HTTP fetch', async () => {
-    const fs = await import('node:fs/promises');
-    const os = await import('node:os');
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-batch-'));
+  test('should preserve existing approved files on failed retries, skip dependent continuations, and honor nonverbal ASR', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-batch-fail-'));
     try {
-      const wav = makeWav(1, 48000);
+      const outDir = path.join(dir, 'out');
+      await fs.mkdir(outDir, { recursive: true });
+      const approved = makeWav(2, 16000);
+      const approvedPath = path.join(outDir, '01_a.wav');
+      await fs.writeFile(approvedPath, approved);
+
       const manifestPath = path.join(dir, 'script.json');
       await fs.writeFile(
         manifestPath,
         JSON.stringify({
+          defaults: { max_retries: 2 },
           lines: [
-            { id: '01_hi', text: 'おはよう。', seed: 1 },
-            { id: '02_next', text: 'おやすみ。', continue_from: '01_hi' },
+            { id: '01_a', text: 'おかえり。', seed: 10 },
+            { id: '02_dep', text: '続き。', continue_from: '01_a' },
+            { id: '03_sfx', text: 'んっ', nonverbal: true },
           ],
         }),
         'utf8'
       );
-      const outDir = path.join(dir, 'out');
-      const fetchMock = vi.fn().mockImplementation(async () => ({
-        ok: true,
-        arrayBuffer: async () => wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength),
-      }));
+
+      const badWav = encodeWav(new Float32Array(16000).fill(0.3), 16000); // cut-off tail
+      const goodWav = makeWav(1, 16000);
+      const fetchMock = vi.fn().mockImplementation(async (_url, req) => {
+        const body = JSON.parse(req.body);
+        const buf = body.input === 'んっ' ? goodWav : badWav;
+        return {
+          ok: true,
+          headers: { get: () => 'complete' },
+          arrayBuffer: async () =>
+            buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+        };
+      });
+      // Nonverbal line MUST invoke Haas ASR even when manifest omitted `asr`!
+      const execAsr = vi.fn().mockResolvedValue({ stdout: '\n', stderr: '' });
+
       const log = vi.fn();
       const code = await main(
-        [manifestPath, '--out-dir', outDir, '--server', 'http://127.0.0.1:8199'],
-        { fetch: fetchMock, log }
+        [manifestPath, '--out-dir', outDir, '--server', 'http://127.0.0.1:8199', '--json'],
+        { fetch: fetchMock, execFile: execAsr, log }
       );
-      expect(code).toBe(0);
-      const summary = JSON.parse(await fs.readFile(path.join(outDir, 'summary.json'), 'utf8'));
-      expect(summary.passed).toBe(2);
-      expect(parseWav(await fs.readFile(path.join(outDir, '01_hi.wav'))).sampleRate).toBe(48000);
+      expect(code).toBe(1);
+      const summary = JSON.parse(log.mock.calls[0][0]);
+      // 01_a failed -> final file left untouched with original 2-second approved WAV!
+      expect(summary.lines[0].ok).toBe(false);
+      expect(summary.lines[0].file).toBeNull();
+      expect(parseWav(await fs.readFile(approvedPath)).durationSec).toBeCloseTo(2, 2);
+      // 02_dep skipped because 01_a failed!
+      expect(summary.lines[1].ok).toBe(false);
+      expect(summary.lines[1].issues[0]).toMatch(/skipped: continuation source "01_a"/);
+      // 03_sfx passed AND invoked haas-ja-v1.5 automatically!
+      expect(summary.lines[2].ok).toBe(true);
+      expect(execAsr).toHaveBeenCalledWith('speech', ['asr', 'haas-ja-v1.5', expect.any(String)]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('should retry incomplete stop signals and support --no-audit and Drama default tailCheck=false', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-batch-retry-'));
+    try {
+      const manifestPath = path.join(dir, 'script.json');
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({
+          defaults: { model: './Drama-3-Japanese-Q4_K.gguf', asr: 'off', max_retries: 2 },
+          lines: [{ id: '01_drama', text: 'おはよう。', seed: 1 }],
+        }),
+        'utf8'
+      );
+      const cutoffWav = encodeWav(new Float32Array(16000).fill(0.3), 16000);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          headers: { get: () => 'model_limit' },
+          arrayBuffer: async () =>
+            cutoffWav.buffer.slice(
+              cutoffWav.byteOffset,
+              cutoffWav.byteOffset + cutoffWav.byteLength
+            ),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          headers: { get: () => 'complete' },
+          arrayBuffer: async () =>
+            cutoffWav.buffer.slice(
+              cutoffWav.byteOffset,
+              cutoffWav.byteOffset + cutoffWav.byteLength
+            ),
+        });
+
+      const outDir = path.join(dir, 'out');
+      const summary = await runBatch(
+        manifestPath,
+        { outDir, server: 'http://127.0.0.1:8199' },
+        { fetch: fetchMock }
+      );
+      // Retried after model_limit, and passed on Drama despite loud tail (tailCheck defaults false for Drama)
+      expect(summary.passed).toBe(1);
+      expect(summary.lines[0].seed).toBe(2);
+      expect(summary.lines[0].attempts).toBe(2);
+
+      // Help, missing args, and unknown continue_from error
+      const log = vi.fn();
+      expect(await main(['--help'], { log })).toBe(0);
+      expect(await main([], { log })).toBe(2);
+
+      const missingContPath = path.join(dir, 'missing_cont.json');
+      await fs.writeFile(
+        missingContPath,
+        JSON.stringify({ lines: [{ id: 'a', text: 'hi', continue_from: 'nope' }] }),
+        'utf8'
+      );
+      await expect(
+        runBatch(missingContPath, {
+          outDir: path.join(dir, 'out_err'),
+          server: 'http://127.0.0.1:8199',
+        })
+      ).rejects.toThrow(/continue_from="nope"/);
+
+      // --no-audit path with timeout/max-bytes flags and retry on model_limit
+      const fetchNoAudit = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          headers: { get: () => 'model_limit' },
+          arrayBuffer: async () =>
+            cutoffWav.buffer.slice(
+              cutoffWav.byteOffset,
+              cutoffWav.byteOffset + cutoffWav.byteLength
+            ),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          headers: { get: () => 'complete' },
+          arrayBuffer: async () =>
+            cutoffWav.buffer.slice(
+              cutoffWav.byteOffset,
+              cutoffWav.byteOffset + cutoffWav.byteLength
+            ),
+        });
+      expect(
+        await main(
+          [
+            manifestPath,
+            '--out-dir',
+            path.join(dir, 'out2'),
+            '--server',
+            'http://127.0.0.1:8199',
+            '--timeout-ms=5000',
+            '--max-bytes=1048576',
+            '--max-retries=2',
+            '--no-audit',
+          ],
+          { fetch: fetchNoAudit, log }
+        )
+      ).toBe(0);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

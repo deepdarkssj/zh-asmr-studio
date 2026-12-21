@@ -1,113 +1,163 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test, vi } from 'vitest';
 import { assembleAsmr, main, validateManifest } from '../assemble-asmr.mjs';
+import { runBatch } from '../batch-tts.mjs';
 import { encodeWav, parseWav } from '../lib/wav.mjs';
 
 function makeToneWav(sampleRate, durationSec, amp = 0.4) {
   const n = Math.round(sampleRate * durationSec);
   const s = new Float32Array(n);
-  for (let i = 0; i < n; i++) s[i] = amp * Math.sin((2 * Math.PI * 300 * i) / sampleRate);
+  for (let i = 0; i < Math.round(n * 0.75); i++) {
+    s[i] = amp * Math.sin((2 * Math.PI * 300 * i) / sampleRate);
+  }
   return encodeWav(s, sampleRate);
 }
 
 describe('assemble-asmr', () => {
-  test('should validate manifest structure and conflicting timing options', () => {
+  test('should reject non-numeric manifest fields, invalid ranges, and conflicting paths', async () => {
     expect(() => validateManifest(null)).toThrow(/JSON object/);
     expect(() => validateManifest({ clips: [] })).toThrow(/non-empty/);
     expect(() => validateManifest({ clips: [{}] })).toThrow(/non-empty "file"/);
+    expect(() => validateManifest({ sample_rate: 1, clips: [{ file: 'a.wav' }] })).toThrow(
+      /sample_rate/
+    );
+    expect(() => validateManifest({ soft_knee: 1.5, clips: [{ file: 'a.wav' }] })).toThrow(
+      /out of range/
+    );
+    expect(() => validateManifest({ clips: [{ file: 'a.wav', gap_ms: '250ms' }] })).toThrow(
+      /finite number/
+    );
     expect(() =>
       validateManifest({ clips: [{ file: 'a.wav', gap_ms: 100, crossfade_ms: 20 }] })
     ).toThrow(/not both/);
-    expect(validateManifest({ clips: [{ file: 'a.wav' }] }).clips).toHaveLength(1);
-  });
 
-  test('should assemble clips, resample mismatched rates, write master WAV and timeline JSON', async () => {
-    const manifestJson = JSON.stringify({
-      sample_rate: 48000,
-      soft_knee: 0.78,
-      clips: [
-        { id: 'intro', file: '01.wav', gap_ms: 50, fade_in_ms: 10, fade_out_ms: 10 },
-        { file: '02.wav', crossfade_ms: 20, gain_db: 3, soft_knee: 0.8 },
-      ],
-    });
-    const wav1 = makeToneWav(48000, 0.2, 0.5);
-    const wav2 = makeToneWav(24000, 0.2, 0.7);
-    const files = new Map();
+    // --out === --timeline rejected
+    await expect(
+      assembleAsmr('/proj/t.json', { out: '/proj/m.wav', timeline: '/proj/m.wav' })
+    ).rejects.toThrow(/different file paths/);
 
-    const readFile = async (p, enc) => {
-      if (enc === 'utf8') return manifestJson;
-      if (p.endsWith('01.wav')) return wav1;
-      if (p.endsWith('02.wav')) return wav2;
-      throw new Error(`unexpected read ${p}`);
-    };
-    const writeFile = async (p, data) => {
-      files.set(path.basename(p), data);
-    };
-    const mkdir = vi.fn().mockResolvedValue(undefined);
+    // --out overwriting an input clip rejected
+    const manifestJson = JSON.stringify({ clips: [{ file: 'a.wav' }] });
+    await expect(
+      assembleAsmr('/proj/t.json', { out: '/proj/a.wav' }, { readFile: async () => manifestJson })
+    ).rejects.toThrow(/cannot overwrite input clip/);
 
-    const summary = await assembleAsmr(
-      '/proj/timeline.json',
-      { out: '/proj/out/master.wav', timeline: '/proj/out/timeline-out.json' },
-      { readFile, writeFile, mkdir }
-    );
-
-    expect(summary.sampleRate).toBe(48000);
-    expect(summary.clips).toHaveLength(2);
-    expect(summary.clips[0].id).toBe('intro');
-    expect(summary.clips[1].id).toBe('02');
-    expect(summary.clippedSamples).toBe(0);
-    expect(parseWav(files.get('master.wav')).sampleRate).toBe(48000);
-    expect(JSON.parse(files.get('timeline-out.json')).clips).toHaveLength(2);
-
-    // CLI main paths
-    const log = vi.fn();
-    expect(await main(['--help'], { log })).toBe(0);
-    expect(await main([], { log })).toBe(2);
-    expect(
-      await main(
-        [
-          '/proj/timeline.json',
-          '--out',
-          '/proj/m.wav',
-          '--sample-rate=48000',
-          '--soft-knee=0.8',
-          '--json',
-        ],
-        { readFile, writeFile, mkdir, log }
+    // Invalid CLI sampleRate & softKnee overrides rejected
+    await expect(
+      assembleAsmr(
+        '/proj/t.json',
+        { out: '/proj/out.wav', sampleRate: 1 },
+        { readFile: async () => manifestJson }
       )
-    ).toBe(0);
-    expect(
-      await main(['/proj/timeline.json', '--out', '/proj/m.wav'], {
-        readFile,
-        writeFile,
-        mkdir,
-        log,
-      })
-    ).toBe(0);
+    ).rejects.toThrow(RangeError);
+    await expect(
+      assembleAsmr(
+        '/proj/t.json',
+        { out: '/proj/out.wav', softKnee: 1.5 },
+        { readFile: async () => manifestJson }
+      )
+    ).rejects.toThrow(RangeError);
   });
 
-  test('should assemble real WAV files on disk using default fs helpers', async () => {
-    const fs = await import('node:fs/promises');
-    const os = await import('node:os');
+  test('should report encoded peak <= 0 dBFS and assemble real files on disk', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-asm-'));
     try {
-      await fs.writeFile(path.join(dir, 'a.wav'), makeToneWav(48000, 0.1, 0.4));
-      await fs.writeFile(path.join(dir, 'b.wav'), makeToneWav(48000, 0.1, 0.4));
+      await fs.writeFile(path.join(dir, 'a.wav'), makeToneWav(48000, 0.2, 0.9));
+      await fs.writeFile(path.join(dir, 'b.wav'), makeToneWav(24000, 0.2, 0.9));
       const manifestPath = path.join(dir, 'timeline.json');
+      // Include UTF-8 BOM + boost to verify encoded peak never exceeds 0 dBFS
       await fs.writeFile(
         manifestPath,
-        JSON.stringify({
-          clips: [{ file: 'a.wav' }, { file: 'b.wav', crossfade_ms: 15 }],
-        }),
+        '\uFEFF' +
+          JSON.stringify({
+            sample_rate: 48000,
+            clips: [
+              { id: 'intro', file: 'a.wav', gain_db: 6 },
+              { file: 'b.wav', crossfade_ms: 15, soft_knee: 0.78 },
+            ],
+          }),
         'utf8'
       );
       const outWav = path.join(dir, 'out', 'master.wav');
       const outJson = path.join(dir, 'out', 'timeline.json');
       const log = vi.fn();
-      const code = await main([manifestPath, '--out', outWav, '--timeline', outJson], { log });
+      expect(await main(['--help'], { log })).toBe(0);
+      expect(await main([], { log })).toBe(2);
+      const code = await main(
+        [
+          manifestPath,
+          '--out',
+          outWav,
+          '--timeline',
+          outJson,
+          '--sample-rate=48000',
+          '--soft-knee=0.8',
+          '--json',
+        ],
+        { log }
+      );
       expect(code).toBe(0);
+      const summary = JSON.parse(log.mock.calls[2][0]);
+      expect(summary.peakDb).toBeLessThanOrEqual(0);
       expect(parseWav(await fs.readFile(outWav)).sampleRate).toBe(48000);
       expect(JSON.parse(await fs.readFile(outJson, 'utf8')).clips).toHaveLength(2);
+      // Human-readable output path
+      const textLog = vi.fn();
+      expect(await main([manifestPath, '--out', outWav], { log: textLog })).toBe(0);
+      expect(textLog.mock.calls[0][0]).toContain('Wrote');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('should run both checked-in example manifests together end-to-end', async () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-examples-'));
+    try {
+      // Mirror examples/ into a temp workspace root so work/takes stays isolated from repo
+      const exDir = path.join(dir, 'examples');
+      await fs.mkdir(exDir, { recursive: true });
+      await fs.copyFile(
+        path.join(repoRoot, 'examples', 'whisper-asmr.json'),
+        path.join(exDir, 'whisper-asmr.json')
+      );
+      await fs.copyFile(
+        path.join(repoRoot, 'examples', 'timeline.json'),
+        path.join(exDir, 'timeline.json')
+      );
+
+      const cleanWav = makeToneWav(48000, 1.5, 0.35);
+      const fetchMock = vi.fn().mockImplementation(async () => ({
+        ok: true,
+        headers: { get: () => 'complete' },
+        arrayBuffer: async () =>
+          cleanWav.buffer.slice(cleanWav.byteOffset, cleanWav.byteOffset + cleanWav.byteLength),
+      }));
+      const execAsr = vi.fn().mockImplementation(async (_bin, args) => {
+        const file = args[2];
+        if (file.includes('03_ear_lick_sfx')) return { stdout: '\n', stderr: '' };
+        if (file.includes('01_welcome'))
+          return { stdout: 'おかえり。今日も一日、お疲れさま。こっち向いて。\n', stderr: '' };
+        if (file.includes('02_close_soft'))
+          return { stdout: 'ほら、肩の力抜いて。あたしがそばにいるよ。\n', stderr: '' };
+        return { stdout: '三、二、一……ゼロ。もう、何も考えなくていいよ。おやすみ。\n', stderr: '' };
+      });
+
+      const takesDir = path.join(dir, 'work', 'takes');
+      const batchSummary = await runBatch(
+        path.join(exDir, 'whisper-asmr.json'),
+        { outDir: takesDir, server: 'http://127.0.0.1:8199' },
+        { fetch: fetchMock, execFile: execAsr }
+      );
+      expect(batchSummary.passed).toBe(4);
+
+      const masterOut = path.join(dir, 'work', 'master.wav');
+      const assembled = await assembleAsmr(path.join(exDir, 'timeline.json'), { out: masterOut });
+      expect(assembled.clips).toHaveLength(4);
+      expect(assembled.clippedSamples).toBe(0);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

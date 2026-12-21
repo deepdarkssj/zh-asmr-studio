@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-[speech.cpp](https://github.com/nyosegawa/speech.cpp) および [irodori-cpu](https://github.com/Aratako/irodori-cpu) を使って、**ローカル環境で日本語音声合成・キャラクターセリフ・朗読・囁き ASMR を高品質に制作するための Agent Skill ＆ 依存ゼロ Node.js CLI ツールキット**です。
+[speech.cpp](https://github.com/nyosegawa/speech.cpp) および [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って、**ローカル環境で日本語音声合成・キャラクターセリフ・朗読・囁き ASMR を高品質に制作するための Agent Skill ＆ 依存ゼロ Node.js CLI ツールキット**です。
 
 ## Agent Skill としてインストール
 
@@ -35,17 +35,20 @@ Claude Code、OpenAI Codex CLI、Antigravity (`agy`)、DeepSeek Harness (`dsh`) 
 # 1. OS を問わず UTF-8 安全にボイスファイルを作成
 node scripts/make-voice.mjs --model irodori-tts-v5 --out voices/echan-irodori.voice.gguf ref.wav
 
-# Drama 3 向け: Haas-ja-v1.5 で自動文字起こししてボイス作成
-node scripts/make-voice.mjs --model drama-3-ja --out voices/echan.voice.gguf --auto-transcript ref.wav
+# Drama-3-Japanese 向け（ローカル GGUF パスを指定）: Haas-ja-v1.5 で自動文字起こししてボイス作成
+node scripts/make-voice.mjs --model "./models/Drama-3-Japanese-Q4_K.gguf" --out voices/echan.voice.gguf --auto-transcript ref.wav
 
-# 2. JSON 台本からバッチ生成（切り終わり＆Haas QA 自動リトライ付き）
+# 2. ボイスを登録してローカル speech.cpp サーバーを起動（--server 省略時はマニフェストの voice_file を使って speech tts CLI で実行）
+speech serve irodori-tts-v5 --port 8199 --add-voice echan=voices/echan-irodori.voice.gguf
+
+# 3. JSON 台本からバッチ生成（マニフェスト内の相対パスはマニフェスト配置フォルダ基準）
 node scripts/batch-tts.mjs examples/whisper-asmr.json --out-dir work/takes --server http://127.0.0.1:8199
 
-# 3. 単体ファイルまたはフォルダ内のテイクを一括監査（耳舐め・ちゅぱ音は --nonverbal）
+# 4. 単体ファイルまたはフォルダ内のテイクを一括監査（耳舐め・ちゅぱ音は --nonverbal）
 node scripts/audit-take.mjs work/takes --asr haas-ja-v1.5
 node scripts/audit-take.mjs work/takes/03_ear_lick_sfx.wav --asr haas-ja-v1.5 --nonverbal --no-tail-check
 
-# 4. 複数テイクを 48 kHz マスター WAV にシームレス結合＋タイムスタンプ出力
+# 5. 複数テイクを 48 kHz マスター WAV にシームレス結合＋タイムスタンプ出力
 node scripts/assemble-asmr.mjs examples/timeline.json --out work/master.wav --timeline work/timeline.json
 ```
 

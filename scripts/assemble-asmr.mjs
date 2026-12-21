@@ -7,9 +7,19 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs, runIfMain } from './lib/cli.mjs';
-import { analyzeAudio, encodeWav, mixTimeline, parseWav } from './lib/wav.mjs';
+import {
+  MAX_SAMPLE_RATE,
+  MIN_SAMPLE_RATE,
+  analyzeAudio,
+  encodeWav,
+  mixTimeline,
+  parseWav,
+} from './lib/wav.mjs';
 
 const USAGE = `Usage: node scripts/assemble-asmr.mjs <manifest.json> --out <master.wav> [options]
+
+Manifest clip paths resolve relative to the manifest file directory.
+Only use trusted local manifests.
 
 Options:
   --out <FILE>           Output master WAV path (required)
@@ -20,11 +30,43 @@ Options:
   -h, --help             Show this help
 `;
 
-/** Validate an assembly manifest object before touching any audio files. */
+function assertOptionalFinite(
+  val,
+  label,
+  { min = -Infinity, max = Infinity, exclusive = false } = {}
+) {
+  if (val === undefined) return;
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new Error(`${label} must be a finite number, got ${JSON.stringify(val)}`);
+  }
+  const tooLow = exclusive ? val <= min : val < min;
+  const tooHigh = exclusive ? val >= max : val > max;
+  if (tooLow || tooHigh) {
+    throw new Error(`${label} out of range (${val})`);
+  }
+}
+
+/** Validate an assembly manifest object and all numeric fields before touching any audio files. */
 export function validateManifest(manifest) {
-  if (!manifest || typeof manifest !== 'object') {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('Manifest must be a JSON object');
   }
+  if (manifest.sample_rate !== undefined) {
+    if (
+      !Number.isInteger(manifest.sample_rate) ||
+      manifest.sample_rate < MIN_SAMPLE_RATE ||
+      manifest.sample_rate > MAX_SAMPLE_RATE
+    ) {
+      throw new Error(
+        `Manifest sample_rate must be an integer in ${MIN_SAMPLE_RATE}..${MAX_SAMPLE_RATE}, got ${JSON.stringify(manifest.sample_rate)}`
+      );
+    }
+  }
+  assertOptionalFinite(manifest.soft_knee, 'manifest.soft_knee', {
+    min: 0,
+    max: 0.999,
+    exclusive: true,
+  });
   if (!Array.isArray(manifest.clips) || manifest.clips.length === 0) {
     throw new Error('Manifest must contain a non-empty "clips" array');
   }
@@ -33,6 +75,16 @@ export function validateManifest(manifest) {
     if (!clip || typeof clip.file !== 'string' || !clip.file.trim()) {
       throw new Error(`clips[${i}] must have a non-empty "file" string`);
     }
+    assertOptionalFinite(clip.gap_ms, `clips[${i}].gap_ms`, { min: 0 });
+    assertOptionalFinite(clip.crossfade_ms, `clips[${i}].crossfade_ms`, { min: 0 });
+    assertOptionalFinite(clip.fade_in_ms, `clips[${i}].fade_in_ms`, { min: 0 });
+    assertOptionalFinite(clip.fade_out_ms, `clips[${i}].fade_out_ms`, { min: 0 });
+    assertOptionalFinite(clip.gain_db, `clips[${i}].gain_db`, { min: -60, max: 60 });
+    assertOptionalFinite(clip.soft_knee, `clips[${i}].soft_knee`, {
+      min: 0,
+      max: 0.999,
+      exclusive: true,
+    });
     if (clip.gap_ms !== undefined && clip.crossfade_ms !== undefined && clip.crossfade_ms > 0) {
       throw new Error(
         `clips[${i}] (${clip.id ?? clip.file}): set either gap_ms or crossfade_ms, not both`
@@ -42,22 +94,49 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
-/** Assemble a timeline manifest into a master WAV buffer, timeline array, and master audio metrics. */
+function samePath(a, b) {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+/** Assemble a timeline manifest into a master WAV buffer, timeline array, and encoded audio metrics. */
 export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
   const readFile = deps.readFile ?? fs.readFile;
   const writeFile = deps.writeFile ?? fs.writeFile;
   const mkdir = deps.mkdir ?? fs.mkdir;
 
+  if (opts.out && opts.timeline && samePath(opts.out, opts.timeline)) {
+    throw new Error('--out and --timeline must be different file paths');
+  }
+
   const raw = (await readFile(manifestPath, 'utf8')).replace(/^\uFEFF/, '');
   const manifest = validateManifest(JSON.parse(raw));
   const baseDir = path.dirname(path.resolve(manifestPath));
-  const targetRate = Number(opts.sampleRate ?? manifest.sample_rate ?? 48000);
+  const targetRate =
+    opts.sampleRate !== undefined ? Number(opts.sampleRate) : (manifest.sample_rate ?? 48000);
+  if (
+    !Number.isInteger(targetRate) ||
+    targetRate < MIN_SAMPLE_RATE ||
+    targetRate > MAX_SAMPLE_RATE
+  ) {
+    throw new RangeError(`Invalid sampleRate: ${targetRate}`);
+  }
   const masterSoftKnee = opts.softKnee !== undefined ? Number(opts.softKnee) : manifest.soft_knee;
+  if (
+    masterSoftKnee !== undefined &&
+    (!Number.isFinite(masterSoftKnee) || masterSoftKnee <= 0 || masterSoftKnee >= 0.999)
+  ) {
+    throw new RangeError(`Invalid softKnee: ${masterSoftKnee}`);
+  }
 
   const loadedClips = [];
   for (let i = 0; i < manifest.clips.length; i++) {
     const entry = manifest.clips[i];
     const resolved = path.resolve(baseDir, entry.file);
+    if (opts.out && samePath(resolved, opts.out)) {
+      throw new Error(`--out (${opts.out}) cannot overwrite input clip ${entry.file}`);
+    }
     const wav = parseWav(await readFile(resolved));
     loadedClips.push({
       id: entry.id ?? path.parse(entry.file).name,
@@ -75,15 +154,16 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
 
   const { samples, timeline } = mixTimeline(loadedClips, targetRate, { softKnee: masterSoftKnee });
   const wavBuf = encodeWav(samples, targetRate);
-  const stats = analyzeAudio(samples, targetRate);
+  // Report metrics from the actual encoded 16-bit WAV so peakDb and clipping match the written file.
+  const encodedStats = analyzeAudio(parseWav(wavBuf).samples, targetRate);
 
   const summary = {
     out: opts.out,
     sampleRate: targetRate,
-    durationSec: Number(stats.durationSec.toFixed(3)),
-    peakDb: Number(stats.peakDb.toFixed(2)),
-    rmsDb: Number(stats.rmsDb.toFixed(2)),
-    clippedSamples: stats.clippedSamples,
+    durationSec: Number(encodedStats.durationSec.toFixed(3)),
+    peakDb: Number(encodedStats.peakDb.toFixed(2)),
+    rmsDb: Number(encodedStats.rmsDb.toFixed(2)),
+    clippedSamples: encodedStats.clippedSamples,
     clips: timeline,
   };
 
@@ -102,6 +182,7 @@ export async function assembleAsmr(manifestPath, opts = {}, deps = {}) {
 export async function main(argv, deps = {}) {
   const { flags, positionals } = parseArgs(argv, {
     booleans: ['json', 'help'],
+    values: ['out', 'timeline', 'sample-rate', 'soft-knee'],
   });
   const log = deps.log ?? console.log;
   if (flags.help || positionals.length === 0 || !flags.out) {
@@ -128,9 +209,4 @@ export async function main(argv, deps = {}) {
   return 0;
 }
 
-/* c8 ignore start -- CLI bootstrap */
-runIfMain(import.meta.url, async (argv) => {
-  const code = await main(argv);
-  if (code !== 0) process.exit(code);
-});
-/* c8 ignore stop */
+runIfMain(import.meta.url, main);
