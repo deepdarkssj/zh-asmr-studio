@@ -36,6 +36,7 @@ updateChapter();
 const copy = document.querySelector('#copy');
 const command = document.querySelector('code');
 if (navigator.clipboard) {
+  let resetTimer;
   copy.hidden = false;
   copy.addEventListener('click', async () => {
     try {
@@ -45,7 +46,8 @@ if (navigator.clipboard) {
       window.getSelection().selectAllChildren(command);
       copy.textContent = 'Selected';
     }
-    setTimeout(() => {
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
       copy.textContent = 'Copy';
     }, 2000);
   });

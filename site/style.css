@@ -374,7 +374,13 @@ footer {
 @media (min-width: 1100px) and (prefers-reduced-motion: no-preference) {
   body {
     --companion-width: clamp(145px, 12vw, 215px);
-    padding-left: max(0px, calc(var(--companion-width) * 2 - (100vw - 1136px)));
+  }
+  header,
+  main,
+  footer {
+    /* Keep a 6% right gutter until the capped layout can center itself. */
+    width: min(1136px, 94% - var(--companion-width));
+    margin-left: max(var(--companion-width), 50% - 568px);
   }
 }
 @media (width < 1100px), (prefers-reduced-motion: reduce) {
