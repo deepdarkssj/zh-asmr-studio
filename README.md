@@ -38,7 +38,9 @@ zh-asmr-studio/
 │   │   ├── wav.mjs              # PCM/WAV 解析、立体声编码、等功率声像与循环底噪混音
 │   │   └── cli.mjs              # 公共参数解析与 UTF-8 安全子进程封装
 │   └── __tests__/               # 10 个 Vitest 测试文件（80 用例，4 项覆盖率 >= 95%）
-├── deploy/cloud-gpu/            # 云端显卡部署套件（setup-cloud-gpu.sh / start-cloud.sh / Dockerfile / compose / .env.example）
+├── deploy/
+│   ├── cloud-gpu/               # 云端显卡部署套件（setup-cloud-gpu.sh / start-cloud.sh / Dockerfile / compose / .env.example）
+│   └── notebooks/               # Kaggle T4 × 2 & Google Colab（A100/L4/T4）一键启动 Notebook
 ├── examples/
 │   ├── zh-hybrid-asmr.json      # Drama-3 中文 + Irodori 舔耳 + ElevenLabs 混合示例
 │   ├── zh-drama3-asmr.json      # 纯 Drama-3 中文耳语示例
@@ -48,7 +50,7 @@ zh-asmr-studio/
 │   └── timeline.json            # 上游保留：日语单声道时间线示例
 ├── docs/
 │   ├── GUIDE.md                 # 中文操作与提示词指引（标签、配方、排错）
-│   └── CLOUD_DEPLOY.md          # 云端显卡部署指南（RunPod / AutoDL / Vast.ai）
+│   └── CLOUD_DEPLOY.md          # 云端显卡部署指南（RunPod / AutoDL / Vast.ai / Kaggle / Colab）
 ├── SKILL.md                     # Agent Skill 契约与底层运行时参考
 ├── references/                  # 上游模型与 ASMR 调优参考文档
 └── README.ja.md                 # 上游日文原始说明
@@ -56,36 +58,39 @@ zh-asmr-studio/
 
 ## 三引擎分工与显存模式
 
-| 引擎                     | 采样率        | 擅长场景                                                 | 推荐运行位置                                                             |
-| ------------------------ | ------------- | -------------------------------------------------------- | ------------------------------------------------------------------------ |
-| **Fish Audio `drama-3`** | 44.1 kHz      | 中文贴耳低语、角色扮演、长停顿情绪表达与参考音色克隆     | 云端 GPU（Q4_K 约 21.6 GiB 显存）                                        |
-| **`irodori-tts-v5`**     | 48 kHz        | 非人声舔耳、湿音、轻啜等口腔音 SFX（配合 `--nonverbal`） | 32 GB+ 卡放 GPU（约 1.9 GiB），24 GB 卡自动切至 CPU/RAM（`irodori-cpu`） |
-| **ElevenLabs**           | 44.1 / 24 kHz | 免显存快速中文耳语、音色库即开即用与混合补句             | 云端 API（按订阅档位自动降级输出格式）                                   |
+| 引擎                     | 采样率        | 擅长场景                                                 | 推荐运行位置                                                          |
+| ------------------------ | ------------- | -------------------------------------------------------- | --------------------------------------------------------------------- |
+| **Fish Audio `drama-3`** | 44.1 kHz      | 中文贴耳低语、角色扮演、长停顿情绪表达与参考音色克隆     | 云端 GPU（Q4_K 约 21.6 GiB；小于 20 GB 单卡自动卸载部分专家层至 RAM） |
+| **`irodori-tts-v5`**     | 48 kHz        | 非人声舔耳、湿音、轻啜等口腔音 SFX（配合 `--nonverbal`） | 大显存或双卡放副卡 GPU（约 1.9 GiB）；单张 16/24 GB 卡自动切 CPU/RAM  |
+| **ElevenLabs**           | 44.1 / 24 kHz | 免显存快速中文耳语、音色库即开即用与混合补句             | 云端 API（按订阅档位自动降级输出格式）                                |
 
-`deploy/cloud-gpu/start-cloud.sh` 会自动调用 `nvidia-smi` 选择最安全模式：
+`deploy/cloud-gpu/start-cloud.sh` 会优先通过 `speech devices --json`（回退 `nvidia-smi`）选择最安全模式：
 
-- **`32g` 模式**（显存 ≥ 30 GiB，如 RTX 5090 / A100 / H100）：`Drama-3` + `Irodori v5` + `Qwen3-ASR` 全部跑 GPU。
-- **`24g` 模式**（显存 20–29 GiB，如 RTX 4090 / A10 / L4）：`Drama-3` 独享 GPU，`Irodori v5`（`irodori-cpu`）与 `Qwen3-ASR` 自动放 CPU/RAM，防止 OOM。
+- **`32g` 模式**（显存 ≥ 30 GiB，如 **Colab A100 40/80 GB** / RTX 5090 / H100）：`Drama-3` + `Irodori v5` + `Qwen3-ASR` 全部跑 GPU。
+- **`24g` 模式**（显存 20–29 GiB，如 RTX 4090 / A10 / **Colab L4 24 GB**）：`Drama-3` 独享 GPU，`Irodori v5` 与 `Qwen3-ASR` 放副卡（若双卡）或自动切 CPU/RAM 防 OOM。
+- **`t4x2` 模式**（双卡 ≥ 7.5 GiB，如 **Kaggle T4 × 2**）：无需降级 `drama-3`！`Drama-3` 绑 `Vulkan0`（约 25–27 层进显存 + 其余专家层卸载至 RAM），`Irodori v5` 与 `Qwen3-ASR` 绑 `Vulkan1` 满速走副卡。
+- **`16g` 模式**（单卡 7.5–19 GiB，如 **Colab T4** / RTX 4060 Ti 16 GB）：`Drama-3` 绑 `Vulkan0` + RAM 混合卸载，`Irodori v5` 与 `Qwen3-ASR` 走 CPU/RAM。
 - **`cpu` 模式**（无 GPU）：启动 WebUI + 可选 `irodori-cpu` + ElevenLabs 云端模式。
 
 ## 快速开始
 
 ### 方式一：云端显卡一键部署（推荐）
 
-在 Ubuntu 24.04 NVIDIA 云主机（RunPod / AutoDL / Vast.ai 等）上执行：
+- **Kaggle T4 × 2 / Google Colab（A100 / L4 / T4）**：直接导入 [`deploy/notebooks/zh-asmr-studio-cloud.ipynb`](deploy/notebooks/zh-asmr-studio-cloud.ipynb) 按序运行即可（详见 [`docs/CLOUD_DEPLOY.md`](docs/CLOUD_DEPLOY.md)）。
+- **Ubuntu 云主机（RunPod / AutoDL / Vast.ai 等）**：
 
 ```bash
 git clone https://github.com/deepdarkssj/zh-asmr-studio.git
 cd zh-asmr-studio
 
-# 安装系统依赖、speech.cpp、irodori-cpu，校验 Vulkan 并拉取模型
+# 安装系统依赖、speech.cpp、irodori-cpu，校验/修复 Vulkan 并拉取模型（可加 --ensure-node）
 bash deploy/cloud-gpu/setup-cloud-gpu.sh
 pnpm install
 
 # 可选：配置 ElevenLabs API Key（留空不影响本地显卡推理）
 cp deploy/cloud-gpu/.env.example .env
 
-# 启动全套后端与 WebUI（自动匹配 32g / 24g / cpu 模式）
+# 启动全套后端与 WebUI（auto 自动匹配 32g / 24g / t4x2 / 16g / cpu 模式）
 bash deploy/cloud-gpu/start-cloud.sh --vram-mode auto
 ```
 
