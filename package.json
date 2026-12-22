@@ -1,8 +1,8 @@
 {
-  "name": "japanese-tts-asmr",
-  "version": "0.1.0",
+  "name": "zh-asmr-studio",
+  "version": "1.0.0",
   "private": true,
-  "description": "Agent Skill and CLI toolkit for local Japanese TTS, whispered ASMR production, take QA, and seamless mastering with speech.cpp and irodori-cpu",
+  "description": "耳畔工坊 (zh-asmr-studio) — Cloud GPU Drama-3 Chinese ASMR, Irodori-TTS v5 ear-licking SFX, ElevenLabs hybrid TTS, binaural stereo mastering, and zero-dependency Studio WebUI (extended from shino369/japanese-tts-asmr)",
   "type": "module",
   "scripts": {
     "test": "vitest run",
@@ -18,9 +18,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/shino369/japanese-tts-asmr.git"
+    "url": "https://github.com/deepdarkssj/zh-asmr-studio.git"
   },
-  "author": "shino369",
+  "author": "deepdarkssj (based on shino369/japanese-tts-asmr)",
   "license": "MIT",
   "engines": {
     "node": ">=22",

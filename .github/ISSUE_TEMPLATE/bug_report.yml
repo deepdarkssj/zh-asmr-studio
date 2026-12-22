@@ -1,12 +1,12 @@
 name: Bug report
-description: Report a bug or unexpected behavior in japanese-tts-asmr
+description: Report a bug or unexpected behavior in zh-asmr-studio
 labels:
   - bug
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug! For security vulnerabilities, please use [Private Vulnerability Reporting](https://github.com/shino369/japanese-tts-asmr/security/advisories/new) instead of a public issue.
+        Thanks for reporting a bug! For security vulnerabilities, please use [Private Vulnerability Reporting](https://github.com/deepdarkssj/zh-asmr-studio/security/advisories/new) instead of a public issue.
 
   - type: textarea
     id: description

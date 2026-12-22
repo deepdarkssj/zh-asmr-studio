@@ -1,16 +1,38 @@
 ---
-name: japanese-tts-asmr
-description: Generate Japanese speech, character lines, whispered ASMR tracks and WAV files locally with speech.cpp or irodori-cpu, plus bundled Node.js scripts for take QA (tail cut-offs, clipping, Haas-ja-v1.5 SFX leak screening), UTF-8 safe batch synthesis with auto-retry and v5 continuation, seamless ASMR timeline mastering, and voice file creation. Use for Drama-3-Japanese, Irodori-TTS v5 (RF, MF, PDD4, PDD2) or v4.1, voice design and reference files, native tags, streaming, long-form narration, whispered ASMR, and fixing cut-off or drifting audio.
+name: zh-asmr-studio
+description: Cloud GPU Drama-3 Chinese ASMR, Irodori-TTS v5 non-verbal ear-licking SFX, ElevenLabs cloud TTS hybrid generation, binaural stereo mastering, and zero-dependency Studio WebUI (extended from shino369/japanese-tts-asmr with 100% backward compatibility for local Japanese speech.cpp / irodori-cpu CLI workflows). Use for Drama-3, Irodori-TTS v5 (RF, MF, PDD4, PDD2) or v4.1, ElevenLabs v3/v4, Chinese or Japanese whispered ASMR, voice files, take QA (Qwen3-ASR / Haas-ja-v1.5 SFX leak screening), WebUI operation, and cloud GPU deployment.
 ---
 
-# Japanese TTS & ASMR locally
+# zh-asmr-studio (耳畔工坊) — Chinese, Hybrid & Japanese ASMR
+
+Extended from [`shino369/japanese-tts-asmr`](https://github.com/shino369/japanese-tts-asmr) with **100% backward compatibility** for the original local Japanese workflows below. For the human-readable Chinese overview and upstream diff summary, see [`README.md`](README.md), [`docs/GUIDE.md`](docs/GUIDE.md), and [`docs/CLOUD_DEPLOY.md`](docs/CLOUD_DEPLOY.md).
+
+## zh-asmr-studio Extensions (Chinese, Hybrid & WebUI)
+
+- **Multi-engine library modules (`scripts/lib/`)**:
+  - [`scripts/lib/text-norm.mjs`](scripts/lib/text-norm.mjs) — Chinese/Japanese tag stripping, traditional-to-simplified folding, digit normalization, and language detection.
+  - [`scripts/lib/engines.mjs`](scripts/lib/engines.mjs) — Routing and profiles for `drama3` (44.1 kHz Chinese whisper/dialogue), `irodori` (48 kHz ear-licking/wet-mouth SFX), and `elevenlabs`, plus contextual tag/recipe presets.
+  - [`scripts/lib/elevenlabs.mjs`](scripts/lib/elevenlabs.mjs) — Zero-dependency REST client for `eleven_v4*`, `eleven_v3`, `eleven_multilingual_v2`, and `eleven_flash_v2_5` with `auto` format fallback (`pcm_44100` → `pcm_24000` → `mp3_44100_128`) and masked API key handling.
+  - [`scripts/lib/wav.mjs`](scripts/lib/wav.mjs) — Extended with stereo encoding, constant-power `pan` / `pan_end` sweeps, and looping ambient `bed` mixing.
+- **Extended CLI flags**:
+  - `scripts/batch-tts.mjs`: `--drama-server`, `--irodori-server`, `--asr-server`, `--elevenlabs-key`, `--elevenlabs-format`, `--ffmpeg`; per-engine `tail_check` defaults (`irodori` only).
+  - `scripts/audit-take.mjs`: `--lang zh`, `--asr-lang`, `--asr-prompt`, `--asr-server` (HTTP `/v1/audio/transcriptions`), default `qwen3-asr-0.6b` for `zh`, and `haas-ja-v1.5 --nonverbal` for ear-licking SFX.
+  - `scripts/make-voice.mjs`: `--lang zh --auto-transcript` defaults to `qwen3-asr-0.6b --language zh`; rejects unsupported `qwen3-tts` voice creation.
+  - `scripts/assemble-asmr.mjs`: `sample_rate: "auto"`, `--channels 1|2`, `clip.pan` / `clip.pan_end`, and `manifest.bed`.
+- **Zero-dependency Studio WebUI**: [`scripts/webui-server.mjs`](scripts/webui-server.mjs) + [`webui/`](webui/) (`pnpm webui --port 3000`).
+- **Cloud GPU deploy kit**: [`deploy/cloud-gpu/`](deploy/cloud-gpu/) (`setup-cloud-gpu.sh`, `start-cloud.sh` with `auto` / `32g` / `24g` / `cpu` VRAM modes, `Dockerfile`, `docker-compose.yml`, `.env.example`).
+- **Chinese & hybrid examples**: `examples/zh-hybrid-asmr.json`, `examples/zh-drama3-asmr.json`, `examples/zh-elevenlabs-asmr.json`, `examples/zh-timeline-binaural.json`.
+
+---
+
+## Original Upstream Guide: Japanese TTS & ASMR locally
 
 For a **live E-chan performance**, follow the [asmr skill](https://github.com/shino369/echan/blob/main/skills/asmr/SKILL.md)
 when installed. Its `say --wait` controls playback, the bubble and the avatar. For a **WAV,
 batch of lines, whispered ASMR master, or local API**, use the native tools and bundled scripts
 below. They work independently of E-chan.
 
-## Bundled scripts (Node.js ≥ 24, zero runtime deps)
+## Bundled scripts (Node.js ≥ 22, zero runtime deps)
 
 | Script                                                   | Purpose                                                                                                                                              | Example                                                                                                                      |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |

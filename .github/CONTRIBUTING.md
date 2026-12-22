@@ -1,20 +1,20 @@
-# Contributing to japanese-tts-asmr
+# Contributing to zh-asmr-studio
 
-Thanks for your interest in contributing to **japanese-tts-asmr**!
+Thanks for your interest in contributing to **zh-asmr-studio** (extended from [`shino369/japanese-tts-asmr`](https://github.com/shino369/japanese-tts-asmr))!
 
-This repository packages an Agent Skill and zero-dependency Node.js ESM CLI toolkit for local Japanese speech synthesis, whispered ASMR production, take QA, and seamless mastering with [speech.cpp](https://github.com/nyosegawa/speech.cpp) and [irodori-cpu](https://github.com/nyosegawa/irodori-cpu). See [SKILL.md](../SKILL.md) and `references/` for the workflow and CLI contract.
+This repository packages an Agent Skill, zero-dependency Node.js ESM CLI toolkit, and Studio WebUI for Chinese/Japanese speech synthesis, whispered ASMR production, Irodori-TTS v5 ear-licking SFX, ElevenLabs hybrid TTS, take QA, and binaural stereo mastering with [speech.cpp](https://github.com/nyosegawa/speech.cpp) and [irodori-cpu](https://github.com/nyosegawa/irodori-cpu). See [SKILL.md](../SKILL.md) and `docs/` / `references/` for the workflow and CLI contract.
 
 ## Prerequisites
 
-- **Node.js 24+** (`engines.node >=24`)
+- **Node.js 22+** (`engines.node >=22`)
 - **pnpm 12.14.0+**, managed via Corepack (`corepack enable`) — do not use `npm`
 - Optional for live synthesis / QA smoke tests: [`speech.cpp`](https://github.com/nyosegawa/speech.cpp) (`0.20.0+` recommended for `haas-ja-v1.5`), [`irodori-cpu`](https://github.com/nyosegawa/irodori-cpu), or `ffmpeg` (for `make-voice.mjs --detect-spans`)
 
 ## Local Setup
 
 ```bash
-git clone https://github.com/shino369/japanese-tts-asmr.git
-cd japanese-tts-asmr
+git clone https://github.com/deepdarkssj/zh-asmr-studio.git
+cd zh-asmr-studio
 corepack enable
 pnpm install --frozen-lockfile
 pnpm check
