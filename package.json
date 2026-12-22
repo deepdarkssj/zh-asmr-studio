@@ -13,7 +13,8 @@
     "audit-take": "node scripts/audit-take.mjs",
     "batch-tts": "node scripts/batch-tts.mjs",
     "assemble-asmr": "node scripts/assemble-asmr.mjs",
-    "make-voice": "node scripts/make-voice.mjs"
+    "make-voice": "node scripts/make-voice.mjs",
+    "webui": "node scripts/webui-server.mjs"
   },
   "repository": {
     "type": "git",
@@ -22,7 +23,7 @@
   "author": "shino369",
   "license": "MIT",
   "engines": {
-    "node": ">=24",
+    "node": ">=22",
     "pnpm": ">=12.14.0"
   },
   "packageManager": "pnpm@12.14.0+sha512.c18ba6d87993d3d164cb5e8948f32b2c06ee854487e06cd8d86781342fb3e5bb4634367034711e86802baa9c37bea906ce1929ad08d70884c97d801df13389a6",

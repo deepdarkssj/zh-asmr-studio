@@ -4,7 +4,9 @@ import {
   applyCosineFades,
   applyGainDb,
   applySoftKneeLimiter,
+  computePanGains,
   dbToLinear,
+  encodeStereoWav,
   encodeWav,
   formatTimestamp,
   linearToDb,
@@ -12,6 +14,7 @@ import {
   parseWav,
   resampleLinear,
   trimTail,
+  wrapPcm16ToWav,
 } from '../lib/wav.mjs';
 
 function makeSine(freq, sampleRate, durationSec, amp = 0.5) {
@@ -318,5 +321,50 @@ describe('DSP helpers and timeline mixing', () => {
 
     expect(formatTimestamp(65.234)).toBe('01:05.234');
     expect(formatTimestamp(-5)).toBe('00:00.000');
+  });
+
+  test('should wrap PCM16, encode stereo WAV, compute constant-power pan, and mix stereo+bed', () => {
+    const pcm = Buffer.alloc(16);
+    const wrapped = wrapPcm16ToWav(pcm, 24000, 1);
+    expect(parseWav(wrapped).sampleRate).toBe(24000);
+    expect(() => wrapPcm16ToWav('not-buf', 24000)).toThrow(TypeError);
+    expect(() => wrapPcm16ToWav(pcm, 24000, 3)).toThrow(RangeError);
+    expect(() => wrapPcm16ToWav(Buffer.alloc(3), 24000, 1)).toThrow(RangeError);
+
+    const left = new Float32Array([0.5, -0.5, 0.25, -0.25]);
+    const right = new Float32Array([-0.5, 0.5, -0.25, 0.25]);
+    const stereo = encodeStereoWav(left, right, 16000);
+    expect(parseWav(stereo).numChannels).toBe(2);
+    expect(() => encodeStereoWav(left, new Float32Array(2), 16000)).toThrow(RangeError);
+
+    expect(computePanGains(-1).left).toBeCloseTo(1, 5);
+    expect(computePanGains(-1).right).toBeCloseTo(0, 5);
+    expect(computePanGains(1).right).toBeCloseTo(1, 5);
+    expect(() => computePanGains(1.5)).toThrow(RangeError);
+
+    const a = new Float32Array(400).fill(0.4);
+    const b = new Float32Array(400).fill(0.4);
+    const bed = new Float32Array(100).fill(0.1);
+    const st = mixTimeline(
+      [
+        { id: 'a', samples: a, sampleRate: 8000, pan: -1, panEnd: 1 },
+        { id: 'b', samples: b, sampleRate: 8000, crossfadeMs: 10, pan: 0 },
+      ],
+      8000,
+      { softKnee: 0.78, bed: { samples: bed, sampleRate: 8000, gainDb: -12, loop: true } }
+    );
+    expect(st.channels).toBe(2);
+    expect(st.left.length).toBeGreaterThan(0);
+    expect(st.right.length).toBe(st.left.length);
+
+    // Mono with non-looping bed and invalid channels
+    const monoBed = mixTimeline([{ id: 'a', samples: a, sampleRate: 8000 }], 8000, {
+      channels: 1,
+      bed: { samples: bed, sampleRate: 8000, gainDb: -6, loop: false },
+    });
+    expect(monoBed.channels).toBe(1);
+    expect(() => mixTimeline([{ samples: a, sampleRate: 8000 }], 8000, { channels: 4 })).toThrow(
+      RangeError
+    );
   });
 });

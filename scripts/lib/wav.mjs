@@ -219,6 +219,88 @@ export function encodeWav(samples, sampleRate) {
   return buf;
 }
 
+/** Wrap raw signed 16-bit LE PCM bytes with a standard 44-byte RIFF/WAVE header. */
+export function wrapPcm16ToWav(pcmBuffer, sampleRate, numChannels = 1) {
+  if (!Buffer.isBuffer(pcmBuffer)) {
+    throw new TypeError('pcmBuffer must be a Buffer');
+  }
+  assertValidSampleRate(sampleRate);
+  if (numChannels !== 1 && numChannels !== 2) {
+    throw new RangeError(`numChannels must be 1 or 2, got ${numChannels}`);
+  }
+  const blockAlign = numChannels * 2;
+  if (pcmBuffer.length % blockAlign !== 0) {
+    throw new RangeError(
+      `PCM buffer length (${pcmBuffer.length}) must be a multiple of frame size (${blockAlign})`
+    );
+  }
+  const dataBytes = pcmBuffer.length;
+  if (36 + dataBytes > RIFF_MAX_BYTES) {
+    throw new RangeError(`Audio exceeds RIFF 4 GiB size limit (${dataBytes} bytes)`);
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + dataBytes, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * blockAlign, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(dataBytes, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+/** Encode stereo Float32Array left/right channels in [-1, 1] as 16-bit PCM RIFF/WAVE Buffer. */
+export function encodeStereoWav(leftSamples, rightSamples, sampleRate) {
+  assertValidSampleRate(sampleRate);
+  const count = leftSamples.length;
+  if (count !== rightSamples.length) {
+    throw new RangeError(
+      `Stereo channel length mismatch: left=${count}, right=${rightSamples.length}`
+    );
+  }
+  const dataBytes = count * 4;
+  if (36 + dataBytes > RIFF_MAX_BYTES) {
+    throw new RangeError(`Audio exceeds RIFF 4 GiB size limit (${dataBytes} bytes)`);
+  }
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(2, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 4, 28);
+  buf.writeUInt16LE(4, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataBytes, 40);
+
+  for (let i = 0; i < count; i++) {
+    const l = Math.max(-1, Math.min(1, leftSamples[i]));
+    const r = Math.max(-1, Math.min(1, rightSamples[i]));
+    buf.writeInt16LE(l < 0 ? Math.round(l * 32768) : Math.round(l * 32767), 44 + i * 4);
+    buf.writeInt16LE(r < 0 ? Math.round(r * 32768) : Math.round(r * 32767), 46 + i * 4);
+  }
+  return buf;
+}
+
+/** Compute constant-power stereo panning gains for pan in [-1 (left), 1 (right)]. */
+export function computePanGains(pan = 0) {
+  if (!Number.isFinite(pan) || pan < -1 || pan > 1) {
+    throw new RangeError(`Pan must be a finite number in [-1, 1], got ${pan}`);
+  }
+  const theta = ((pan + 1) / 2) * (Math.PI / 2);
+  return { left: Math.cos(theta), right: Math.sin(theta) };
+}
+
 /** Linearly resample mono audio from `fromRate` to `toRate` with allocation budget checks. */
 export function resampleLinear(samples, fromRate, toRate, opts = {}) {
   assertValidSampleRate(fromRate, 'fromRate');
@@ -416,6 +498,11 @@ export function mixTimeline(clips, sampleRate, opts = {}) {
       throw new RangeError(`Invalid master softKnee threshold: ${opts.softKnee}`);
     }
   }
+  const hasPan = clips.some((c) => c.pan !== undefined || c.panEnd !== undefined);
+  const channels = opts.channels ?? (hasPan ? 2 : 1);
+  if (channels !== 1 && channels !== 2) {
+    throw new RangeError(`Invalid channels: ${channels} (expected 1 or 2)`);
+  }
 
   const prepared = clips.map((clip, idx) => {
     const gapMs = clip.gapMs ?? 0;
@@ -423,6 +510,8 @@ export function mixTimeline(clips, sampleRate, opts = {}) {
     const fadeInMs = clip.fadeInMs ?? 0;
     const fadeOutMs = clip.fadeOutMs ?? 0;
     const gainDb = clip.gainDb ?? 0;
+    const pan = clip.pan ?? 0;
+    const panEnd = clip.panEnd ?? pan;
     for (const [k, v] of [
       ['gapMs', gapMs],
       ['crossfadeMs', crossfadeMs],
@@ -434,6 +523,8 @@ export function mixTimeline(clips, sampleRate, opts = {}) {
       }
     }
     if (!Number.isFinite(gainDb)) throw new RangeError(`Clip ${idx} invalid gainDb: ${gainDb}`);
+    computePanGains(pan);
+    computePanGains(panEnd);
 
     let audio = resampleLinear(clip.samples, clip.sampleRate ?? sampleRate, sampleRate, {
       maxSamples,
@@ -448,6 +539,8 @@ export function mixTimeline(clips, sampleRate, opts = {}) {
       audio,
       gapMs,
       crossfadeMs,
+      pan,
+      panEnd,
     };
   });
 
@@ -481,13 +574,74 @@ export function mixTimeline(clips, sampleRate, opts = {}) {
   }
 
   const totalSamples = placements.reduce((max, p) => Math.max(max, p.end), 0);
-  const out = new Float32Array(totalSamples);
 
+  let bedAudio = null;
+  if (opts.bed && totalSamples > 0) {
+    const bedGainDb = opts.bed.gainDb ?? -18;
+    const bedFadeInMs = opts.bed.fadeInMs ?? 500;
+    const bedFadeOutMs = opts.bed.fadeOutMs ?? 1500;
+    const bedLoop = opts.bed.loop !== false;
+    let srcBed = resampleLinear(opts.bed.samples, opts.bed.sampleRate ?? sampleRate, sampleRate, {
+      maxSamples,
+    });
+    if (bedGainDb) srcBed = applyGainDb(srcBed, bedGainDb);
+    bedAudio = new Float32Array(totalSamples);
+    if (srcBed.length > 0) {
+      if (bedLoop) {
+        for (let i = 0; i < totalSamples; i++) bedAudio[i] = srcBed[i % srcBed.length];
+      } else {
+        bedAudio.set(srcBed.subarray(0, Math.min(srcBed.length, totalSamples)));
+      }
+      if (bedFadeInMs || bedFadeOutMs) {
+        bedAudio = applyCosineFades(bedAudio, sampleRate, bedFadeInMs, bedFadeOutMs);
+      }
+    }
+  }
+
+  const timeline = placements.map((p) => ({
+    id: p.id,
+    ...(p.file ? { file: p.file } : {}),
+    startSec: Number((p.start / sampleRate).toFixed(3)),
+    endSec: Number((p.end / sampleRate).toFixed(3)),
+    durationSec: Number((p.audio.length / sampleRate).toFixed(3)),
+    startTimestamp: formatTimestamp(p.start / sampleRate),
+    endTimestamp: formatTimestamp(p.end / sampleRate),
+    ...(channels === 2 ? { pan: p.pan, panEnd: p.panEnd } : {}),
+  }));
+
+  if (channels === 1) {
+    const out = new Float32Array(totalSamples);
+    for (let i = 0; i < placements.length; i++) {
+      const p = placements[i];
+      const nextXfade = i + 1 < placements.length ? placements[i + 1].xfadeSamples : 0;
+      const len = p.audio.length;
+      for (let j = 0; j < len; j++) {
+        let gain = 1;
+        if (p.xfadeSamples > 0 && j < p.xfadeSamples) {
+          gain *= crossfadeInWeight(j, p.xfadeSamples);
+        }
+        if (nextXfade > 0 && j >= len - nextXfade) {
+          const k = j - (len - nextXfade);
+          gain *= 1 - crossfadeInWeight(k, nextXfade);
+        }
+        out[p.start + j] += p.audio[j] * gain;
+      }
+    }
+    if (bedAudio) {
+      for (let i = 0; i < totalSamples; i++) out[i] += bedAudio[i];
+    }
+    const finalSamples =
+      opts.softKnee !== undefined ? applySoftKneeLimiter(out, opts.softKnee) : out;
+    return { samples: finalSamples, channels: 1, timeline };
+  }
+
+  const left = new Float32Array(totalSamples);
+  const right = new Float32Array(totalSamples);
   for (let i = 0; i < placements.length; i++) {
     const p = placements[i];
     const nextXfade = i + 1 < placements.length ? placements[i + 1].xfadeSamples : 0;
     const len = p.audio.length;
-
+    const denom = len > 1 ? len - 1 : 1;
     for (let j = 0; j < len; j++) {
       let gain = 1;
       if (p.xfadeSamples > 0 && j < p.xfadeSamples) {
@@ -497,22 +651,29 @@ export function mixTimeline(clips, sampleRate, opts = {}) {
         const k = j - (len - nextXfade);
         gain *= 1 - crossfadeInWeight(k, nextXfade);
       }
-      out[p.start + j] += p.audio[j] * gain;
+      const panAt =
+        p.pan === p.panEnd
+          ? p.pan
+          : Math.max(-1, Math.min(1, p.pan + ((p.panEnd - p.pan) * j) / denom));
+      const panGains = computePanGains(panAt);
+      const val = p.audio[j] * gain;
+      left[p.start + j] += val * panGains.left;
+      right[p.start + j] += val * panGains.right;
     }
   }
-
-  const finalSamples = opts.softKnee !== undefined ? applySoftKneeLimiter(out, opts.softKnee) : out;
-  const timeline = placements.map((p) => ({
-    id: p.id,
-    ...(p.file ? { file: p.file } : {}),
-    startSec: Number((p.start / sampleRate).toFixed(3)),
-    endSec: Number((p.end / sampleRate).toFixed(3)),
-    durationSec: Number((p.audio.length / sampleRate).toFixed(3)),
-    startTimestamp: formatTimestamp(p.start / sampleRate),
-    endTimestamp: formatTimestamp(p.end / sampleRate),
-  }));
-
-  return { samples: finalSamples, timeline };
+  if (bedAudio) {
+    for (let i = 0; i < totalSamples; i++) {
+      const val = bedAudio[i] * Math.SQRT1_2;
+      left[i] += val;
+      right[i] += val;
+    }
+  }
+  const finalLeft = opts.softKnee !== undefined ? applySoftKneeLimiter(left, opts.softKnee) : left;
+  const finalRight =
+    opts.softKnee !== undefined ? applySoftKneeLimiter(right, opts.softKnee) : right;
+  const monoMix = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) monoMix[i] = 0.5 * (finalLeft[i] + finalRight[i]);
+  return { samples: monoMix, left: finalLeft, right: finalRight, channels: 2, timeline };
 }
 
 /** Format seconds as MM:SS.mmm. */

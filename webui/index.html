@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>耳畔工坊 — 中文与混合 ASMR 音频制作台</title>
+    <meta
+      name="description"
+      content="支持云端显卡 Drama-3 中文贴耳低语、Irodori-TTS v5 舔耳口腔音 SFX 与 ElevenLabs 云端 TTS 的零依赖 ASMR 制作与双耳立体声母带工作台。"
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231c1b19'/%3E%3Crect x='8' y='11' width='3' height='10' rx='1.5' fill='%23d99b52'/%3E%3Crect x='14.5' y='7' width='3' height='18' rx='1.5' fill='%23d99b52'/%3E%3Crect x='21' y='10' width='3' height='12' rx='1.5' fill='%23d99b52'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="studio-header">
+      <div class="header-inner">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div>
+            <h1 class="brand-title">耳畔工坊</h1>
+            <p class="brand-subtitle">Drama-3 · Irodori v5 · ElevenLabs</p>
+          </div>
+        </div>
+
+        <nav class="studio-nav" role="tablist" aria-label="工作台视图">
+          <button
+            id="tab-btn-script"
+            class="nav-tab is-active"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-script"
+            data-tab="script"
+          >
+            脚本创作室
+          </button>
+          <button
+            id="tab-btn-voices"
+            class="nav-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-voices"
+            data-tab="voices"
+          >
+            音色工坊
+          </button>
+          <button
+            id="tab-btn-master"
+            class="nav-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-master"
+            data-tab="master"
+          >
+            母带混音台
+          </button>
+          <button
+            id="tab-btn-guide"
+            class="nav-tab"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-guide"
+            data-tab="guide"
+          >
+            操作指引
+          </button>
+        </nav>
+
+        <div class="header-actions">
+          <div class="status-strip" aria-label="后端连接状态">
+            <span id="status-drama" class="status-chip" title="Drama-3 后端">
+              <i class="status-dot"></i>Drama-3
+            </span>
+            <span id="status-irodori" class="status-chip" title="Irodori v5 后端">
+              <i class="status-dot"></i>Irodori
+            </span>
+            <span id="status-elevenlabs" class="status-chip" title="ElevenLabs 云端">
+              <i class="status-dot"></i>ElevenLabs
+            </span>
+          </div>
+          <button id="btn-open-settings" class="btn btn-subtle" type="button">设置</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="studio-main">
+      <div id="toast-bar" class="toast-bar" role="status" aria-live="polite" hidden></div>
+
+      <!-- TAB 1: Script Studio -->
+      <section
+        id="panel-script"
+        class="tab-panel is-active"
+        role="tabpanel"
+        aria-labelledby="tab-btn-script"
+      >
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <label for="preset-select" class="sr-only">加载示例脚本</label>
+            <select id="preset-select" class="input select-compact">
+              <option value="">选择示例脚本模板…</option>
+            </select>
+            <button id="btn-load-preset" class="btn btn-subtle" type="button">加载模板</button>
+            <label class="btn btn-subtle file-trigger" for="import-json-input">
+              导入 JSON
+              <input id="import-json-input" type="file" accept="application/json,.json" hidden />
+            </label>
+            <button id="btn-export-json" class="btn btn-subtle" type="button">导出 JSON</button>
+          </div>
+
+          <div class="toolbar-group">
+            <button id="btn-add-drama" class="btn btn-subtle btn-drama" type="button">
+              + Drama-3 中文
+            </button>
+            <button id="btn-add-irodori" class="btn btn-subtle btn-irodori" type="button">
+              + Irodori 舔耳
+            </button>
+            <button id="btn-add-elevenlabs" class="btn btn-subtle btn-elevenlabs" type="button">
+              + ElevenLabs
+            </button>
+            <button id="btn-batch-run" class="btn btn-primary" type="button">批量生成全部</button>
+          </div>
+        </div>
+
+        <div id="batch-progress" class="progress-rail" hidden>
+          <div class="progress-meta">
+            <span id="batch-progress-label">准备中…</span>
+            <span id="batch-progress-count" class="mono">0 / 0</span>
+          </div>
+          <div class="progress-track">
+            <div id="batch-progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="script-options-row">
+          <label class="toggle-inline">
+            <input id="batch-audit-toggle" type="checkbox" checked />
+            <span>生成后自动运行质量检查（波形削波、时长、尾部截断与 ASR 防漏读校验）</span>
+          </label>
+          <span id="line-count-label" class="muted mono">0 行台词</span>
+        </div>
+
+        <div id="lines-container" class="lines-list"></div>
+      </section>
+
+      <!-- TAB 2: Voice Lab -->
+      <section
+        id="panel-voices"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-btn-voices"
+        hidden
+      >
+        <div class="two-col-layout">
+          <div class="console-surface">
+            <h2 class="section-title">构建参考音色 (.voice.gguf)</h2>
+            <p class="section-desc">
+              上传 6–15 秒干净的耳语/干声 WAV，构建可跨请求复用的固定声线。Drama-3
+              需提供准确文本或启用自动转写。
+            </p>
+
+            <div class="drop-zone" id="ref-drop-zone">
+              <input id="ref-wav-input" type="file" accept="audio/wav,.wav" hidden />
+              <p class="drop-title">拖拽 WAV 到此处，或点击选择文件</p>
+              <p id="ref-upload-meta" class="muted mono">尚未上传参考音频</p>
+              <button id="btn-pick-ref" class="btn btn-subtle" type="button">选择 WAV 文件</button>
+            </div>
+            <audio id="ref-audio-preview" class="audio-player" controls hidden></audio>
+
+            <div class="form-grid">
+              <label class="field">
+                <span>目标引擎</span>
+                <select id="voice-build-engine" class="input">
+                  <option value="drama3">Drama-3 (44.1 kHz 中文克隆)</option>
+                  <option value="irodori">Irodori-TTS v5 (48 kHz 口腔音/耳语)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>音色名称</span>
+                <input
+                  id="voice-build-name"
+                  class="input"
+                  type="text"
+                  placeholder="如 gentle_zh_whisper"
+                />
+              </label>
+            </div>
+
+            <label class="field">
+              <span>参考音频逐字文本（Drama-3 留空则调用 qwen3-asr 自动转写）</span>
+              <textarea
+                id="voice-build-transcript"
+                class="input textarea-sm"
+                placeholder="例如：欢迎回来，今天累了吧，把眼睛闭上吧。"
+              ></textarea>
+            </label>
+
+            <div class="action-row">
+              <button id="btn-detect-spans" class="btn btn-subtle" type="button" disabled>
+                检测最佳 10–15s 片段
+              </button>
+              <button id="btn-build-voice" class="btn btn-primary" type="button" disabled>
+                生成 .voice.gguf
+              </button>
+            </div>
+            <pre id="spans-output" class="console-log" hidden></pre>
+          </div>
+
+          <div class="console-surface">
+            <div class="surface-head">
+              <div>
+                <h2 class="section-title">音色库</h2>
+                <p class="section-desc">本地 GGUF 音色文件与 ElevenLabs 账户音色</p>
+              </div>
+              <button id="btn-refresh-voices" class="btn btn-subtle" type="button">刷新列表</button>
+            </div>
+
+            <h3 class="sub-heading">本地音色 (.voice.gguf)</h3>
+            <div id="local-voices-list" class="voice-list"></div>
+
+            <h3 class="sub-heading">ElevenLabs 云端音色</h3>
+            <div id="el-voices-list" class="voice-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Mastering -->
+      <section
+        id="panel-master"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-btn-master"
+        hidden
+      >
+        <div class="two-col-layout master-layout">
+          <div class="console-surface">
+            <h2 class="section-title">双耳时间线预览</h2>
+            <p class="section-desc">
+              使用左侧脚本中已生成的片段自动按顺序拼接，支持 L/C/R 双耳等功率声像与平滑跨耳移动。
+            </p>
+            <div id="master-timeline-list" class="timeline-preview"></div>
+          </div>
+
+          <div class="console-surface">
+            <h2 class="section-title">母带混音参数</h2>
+            <div class="form-grid">
+              <label class="field">
+                <span>输出采样率</span>
+                <select id="master-sample-rate" class="input">
+                  <option value="auto">auto（继承首段）</option>
+                  <option value="48000" selected>48000 Hz（推荐，保留高频）</option>
+                  <option value="44100">44100 Hz（Drama-3 原生）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>声道模式</span>
+                <select id="master-channels" class="input">
+                  <option value="2" selected>双耳立体声 (2ch, 启用 Pan)</option>
+                  <option value="1">单声道 (1ch)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>软拐点限幅阈值 (soft_knee)</span>
+                <input
+                  id="master-soft-knee"
+                  class="input mono"
+                  type="number"
+                  step="0.02"
+                  min="0.1"
+                  max="0.99"
+                  value="0.78"
+                />
+              </label>
+            </div>
+
+            <div class="divider"></div>
+            <h3 class="sub-heading">可选环境底噪轨 (Ambient Bed)</h3>
+            <p class="section-desc">导入雨声、壁炉或白噪音 WAV，自动循环铺底并施加首尾淡入淡出。</p>
+            <div class="action-row">
+              <label class="btn btn-subtle file-trigger" for="bed-wav-input">
+                上传环境音 WAV
+                <input id="bed-wav-input" type="file" accept="audio/wav,.wav" hidden />
+              </label>
+              <button id="btn-clear-bed" class="btn btn-subtle" type="button" hidden>
+                移除底噪
+              </button>
+              <span id="bed-meta" class="muted mono">未挂载环境底噪</span>
+            </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>底噪增益 (dB)</span>
+                <input
+                  id="bed-gain-db"
+                  class="input mono"
+                  type="number"
+                  step="1"
+                  min="-48"
+                  max="6"
+                  value="-20"
+                />
+              </label>
+              <label class="toggle-inline field-align-end">
+                <input id="bed-loop" type="checkbox" checked />
+                <span>循环铺满整轨</span>
+              </label>
+            </div>
+
+            <div class="divider"></div>
+            <button id="btn-assemble-master" class="btn btn-primary btn-wide" type="button">
+              合成母带 WAV
+            </button>
+
+            <div id="master-result" class="master-result" hidden>
+              <div class="result-stats mono" id="master-stats"></div>
+              <canvas id="master-waveform" class="waveform-canvas" width="640" height="84"></canvas>
+              <audio id="master-audio-player" class="audio-player" controls></audio>
+              <div class="action-row">
+                <a id="master-download-wav" class="btn btn-primary" download="master.wav"
+                  >下载 master.wav</a
+                >
+                <a id="master-download-timeline" class="btn btn-subtle" download="timeline.json"
+                  >下载 timeline.json</a
+                >
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Guide -->
+      <section
+        id="panel-guide"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-btn-guide"
+        hidden
+      >
+        <div class="console-surface doc-shell">
+          <div class="toolbar doc-toolbar">
+            <div class="toolbar-group">
+              <button id="btn-doc-guide" class="btn btn-primary" type="button">
+                操作与提示词指引
+              </button>
+              <button id="btn-doc-cloud" class="btn btn-subtle" type="button">
+                云端显卡部署指南
+              </button>
+            </div>
+            <span id="doc-title-label" class="muted mono">docs/GUIDE.md</span>
+          </div>
+          <article id="doc-content" class="markdown-body">正在加载文档…</article>
+        </div>
+      </section>
+    </main>
+
+    <!-- Settings Modal -->
+    <div
+      id="settings-modal"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-title"
+      hidden
+    >
+      <div class="modal-panel">
+        <div class="surface-head">
+          <h2 id="settings-title" class="section-title">后端与 API 设置</h2>
+          <button
+            id="btn-close-settings"
+            class="btn btn-subtle"
+            type="button"
+            aria-label="关闭设置"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div class="form-stack">
+          <label class="field">
+            <span>Drama-3 HTTP 地址（speech serve drama-3）</span>
+            <input
+              id="cfg-drama-server"
+              class="input mono"
+              type="url"
+              placeholder="http://127.0.0.1:8201"
+            />
+          </label>
+          <label class="field">
+            <span>Irodori v5 HTTP 地址（speech serve / irodori-cpu serve）</span>
+            <input
+              id="cfg-irodori-server"
+              class="input mono"
+              type="url"
+              placeholder="http://127.0.0.1:8202"
+            />
+          </label>
+          <label class="field">
+            <span>ASR 质检 HTTP 地址（可选，留空走 speech asr CLI）</span>
+            <input
+              id="cfg-asr-server"
+              class="input mono"
+              type="url"
+              placeholder="http://127.0.0.1:8203"
+            />
+          </label>
+
+          <div class="divider"></div>
+          <label class="field">
+            <span>ElevenLabs API Key <small id="cfg-el-hint" class="muted mono"></small></span>
+            <input
+              id="cfg-el-key"
+              class="input mono"
+              type="password"
+              autocomplete="off"
+              placeholder="留空表示保持当前密钥不变"
+            />
+          </label>
+          <div class="form-grid">
+            <label class="field">
+              <span>ElevenLabs 输出格式</span>
+              <select id="cfg-el-format" class="input">
+                <option value="auto">auto（44.1k→24k→MP3 自动降级）</option>
+                <option value="pcm_44100">pcm_44100（需 Pro+ 订阅）</option>
+                <option value="pcm_24000">pcm_24000（无损 24 kHz）</option>
+                <option value="mp3_44100_128">mp3_44100_128（免费版/需 ffmpeg）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>ElevenLabs Base URL</span>
+              <input
+                id="cfg-el-base"
+                class="input mono"
+                type="url"
+                placeholder="https://api.elevenlabs.io"
+              />
+            </label>
+          </div>
+          <label class="toggle-inline">
+            <input id="cfg-el-clear" type="checkbox" />
+            <span>清空当前保存的 ElevenLabs API Key</span>
+          </label>
+        </div>
+
+        <div class="action-row modal-footer">
+          <button id="btn-test-connections" class="btn btn-subtle" type="button">
+            保存并检测连接
+          </button>
+          <button id="btn-save-settings" class="btn btn-primary" type="button">保存设置</button>
+        </div>
+        <pre id="health-detail-log" class="console-log" hidden></pre>
+      </div>
+    </div>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

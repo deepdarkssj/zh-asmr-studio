@@ -367,4 +367,44 @@ describe('assemble-asmr', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  test('supports auto sample_rate, binaural stereo panning, ambient bed, and bed overwrite protection', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-stereo-'));
+    try {
+      const clipA = path.join(dir, 'a.wav');
+      const bedPath = path.join(dir, 'rain.wav');
+      const manifestPath = path.join(dir, 'tl.json');
+      const out = path.join(dir, 'master.wav');
+      await fs.writeFile(clipA, makeToneWav(44100, 0.25, 0.3));
+      await fs.writeFile(bedPath, makeToneWav(44100, 0.1, 0.2));
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({
+          sample_rate: 'auto',
+          channels: 2,
+          bed: { file: 'rain.wav', gain_db: -20, loop: true },
+          clips: [{ id: 'a', file: 'a.wav', pan: -0.8, pan_end: 0.8 }],
+        }),
+        'utf8'
+      );
+
+      const summary = await assembleAsmr(manifestPath, { out });
+      expect(summary.sampleRate).toBe(44100);
+      expect(summary.channels).toBe(2);
+      expect(parseWav(await fs.readFile(out)).numChannels).toBe(2);
+
+      // Bed collision guard
+      await expect(assembleAsmr(manifestPath, { out: bedPath })).rejects.toThrow(/overwrite bed/);
+      // Invalid channels / bed validation
+      expect(() => validateManifest({ channels: 3, clips: [{ file: 'a.wav' }] })).toThrow(
+        /channels/
+      );
+      expect(() => validateManifest({ bed: {}, clips: [{ file: 'a.wav' }] })).toThrow(/bed/);
+      expect(() => validateManifest({ clips: [{ file: 'a.wav', pan: 2 }] })).toThrow(
+        /out of range/
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

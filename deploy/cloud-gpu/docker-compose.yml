@@ -1,0 +1,33 @@
+services:
+  asmr-studio:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud-gpu/Dockerfile
+    container_name: chinese-asmr-studio
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - SPEECH_MODEL_DIR=/data/models
+      - VRAM_MODE=${VRAM_MODE:-auto}
+      - WEBUI_HOST=0.0.0.0
+      - WEBUI_PORT=3000
+    volumes:
+      - model-cache:/data/models
+      - ../../voices:/app/voices
+      - ../../work:/app/work
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  model-cache:

@@ -9,5 +9,6 @@ work/
 *.mp4
 *.gguf
 .env*
+!.env.example
 *.key
 *.pem

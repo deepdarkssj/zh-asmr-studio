@@ -223,4 +223,131 @@ describe('auditTake and auditTarget', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  test('supports Chinese normalization, allowFillers, and HTTP /v1/audio/transcriptions', async () => {
+    const cleanWav = makeCleanWav();
+    const resZh = await auditTake(
+      'zh.wav',
+      {
+        lang: 'zh',
+        expected: '歡迎回來，3、2、1！',
+        asrPrompt: '晚安',
+        tailCheck: false,
+      },
+      {
+        readFile: async () => cleanWav,
+        execFile: vi.fn().mockResolvedValue({ stdout: '欢迎回来，三二一\n' }),
+      }
+    );
+    expect(resZh.ok).toBe(true);
+    expect(resZh.asr.model).toBe('qwen3-asr-0.6b');
+
+    const fillerOk = await auditTake(
+      'sfx.wav',
+      { lang: 'zh', nonverbal: true, allowFillers: ['嗯', '呼'], tailCheck: false },
+      {
+        readFile: async () => cleanWav,
+        execFile: vi.fn().mockResolvedValue({ stdout: '嗯…呼' }),
+      }
+    );
+    expect(fillerOk.ok).toBe(true);
+
+    // HTTP ASR server: plain text, JSON, malformed brace JSON, and HTTP error
+    const { runAsr } = await import('../audit-take.mjs');
+    const depsText = {
+      readFile: async () => cleanWav,
+      fetch: vi.fn().mockResolvedValue({ ok: true, text: async () => '  欢迎回来  ' }),
+    };
+    expect(
+      await runAsr(
+        'a.wav',
+        {
+          asrServer: 'http://127.0.0.1:8203/',
+          asrModel: 'qwen3-asr-0.6b',
+          asrLang: 'zh',
+          asrPrompt: '耳语',
+        },
+        depsText
+      )
+    ).toBe('欢迎回来');
+
+    expect(
+      await runAsr(
+        'a.wav',
+        { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+        {
+          readFile: async () => cleanWav,
+          fetch: vi.fn().mockResolvedValue({ ok: true, text: async () => '{"text":"晚安"}' }),
+        }
+      )
+    ).toBe('晚安');
+
+    expect(
+      await runAsr(
+        'a.wav',
+        { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+        {
+          readFile: async () => cleanWav,
+          fetch: vi.fn().mockResolvedValue({ ok: true, text: async () => '{raw text' }),
+        }
+      )
+    ).toBe('{raw text');
+
+    await expect(
+      runAsr(
+        'a.wav',
+        { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+        {
+          readFile: async () => cleanWav,
+          fetch: vi.fn().mockResolvedValue({ ok: false, status: 502, text: async () => 'bad gw' }),
+        }
+      )
+    ).rejects.toThrow(/ASR HTTP 502/);
+
+    const fillerLeak = await auditTake(
+      'sfx2.wav',
+      { lang: 'zh', nonverbal: true, allowFillers: ['嗯'], tailCheck: false },
+      {
+        readFile: async () => cleanWav,
+        execFile: vi.fn().mockResolvedValue({ stdout: '嗯你好' }),
+      }
+    );
+    expect(fillerLeak.ok).toBe(false);
+    await expect(
+      runAsr(
+        'a.wav',
+        { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+        {
+          readFile: async () => cleanWav,
+          fetch: vi.fn().mockResolvedValue({ ok: false, status: 503 }),
+        }
+      )
+    ).rejects.toThrow(/ASR HTTP 503/);
+
+    const explicit = await auditTake(
+      'zh2.wav',
+      {
+        lang: 'zh',
+        asr: 'qwen3-asr-1.7b',
+        asrLang: 'yue',
+        expected: '你好呀朋友',
+        maxCharsPerSec: 12,
+        tailCheck: false,
+      },
+      {
+        readFile: async () => cleanWav,
+        execFile: vi.fn().mockResolvedValue({ stdout: '你好呀朋友' }),
+      }
+    );
+    expect(explicit.ok).toBe(true);
+    const clipLong = await auditTake(
+      'fast_zh.wav',
+      { lang: 'zh', expected: '一二三四五六七八九十十一十二', tailCheck: false },
+      {
+        readFile: async () => makeCleanWav(16000, 0.5),
+        execFile: vi.fn().mockResolvedValue({ stdout: '一二三四五六七八九十十一十二' }),
+      }
+    );
+    expect(clipLong.ok).toBe(false);
+  });
 });

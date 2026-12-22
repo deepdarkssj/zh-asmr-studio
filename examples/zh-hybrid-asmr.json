@@ -1,0 +1,40 @@
+{
+  "defaults": {
+    "max_retries": 3
+  },
+  "lines": [
+    {
+      "id": "01_zh_welcome",
+      "engine": "drama3",
+      "model": "drama-3",
+      "voice": "none",
+      "asr": "qwen3-asr-0.6b",
+      "asr_lang": "zh",
+      "text": "[轻声贴耳][whispering] 欢迎回来……[soft inhale] 今天累坏了吧？戴好耳机，慢慢闭上眼睛。",
+      "seed": 42
+    },
+    {
+      "id": "02_ear_lick_sfx",
+      "engine": "irodori",
+      "model": "irodori-tts-v5",
+      "voice": "none",
+      "asr": "haas-ja-v1.5",
+      "nonverbal": true,
+      "tail_check": false,
+      "cfg_scale_tag": 8.1,
+      "cfg_scale_speaker": 3.1,
+      "text": "<soft>[intimate, breathy][wet mouth and tongue sounds]んっ……[wet licking and sucking sounds]れろっ……ちゅるっ……ぺろっ……[wet sucking and slurping sounds]じゅるっ……ちゅぱっ……[wet mouth sound and breathy sigh]はぁ……</soft>",
+      "seed": 200
+    },
+    {
+      "id": "03_zh_sleep_close",
+      "engine": "drama3",
+      "model": "drama-3",
+      "voice": "none",
+      "asr": "qwen3-asr-0.6b",
+      "asr_lang": "zh",
+      "text": "[气声低语] <whisper>三、二、一……</whisper>[long pause]<soft>什么都不用想了，晚安。</soft>",
+      "seed": 300
+    }
+  ]
+}

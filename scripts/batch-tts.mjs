@@ -10,6 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { auditTake } from './audit-take.mjs';
 import { execFileAsync, parseArgs, runIfMain } from './lib/cli.mjs';
+import { synthesizeElevenLabs } from './lib/elevenlabs.mjs';
+import { getEngineProfile, resolveEngine, resolveServerForEngine } from './lib/engines.mjs';
+import { detectLanguage } from './lib/text-norm.mjs';
 import { encodeWav, parseWav, trimTail } from './lib/wav.mjs';
 
 const USAGE = `Usage: node scripts/batch-tts.mjs <script.json> --out-dir <DIR> [options]
@@ -18,16 +21,22 @@ Manifest paths (e.g. voice_file) resolve relative to the script manifest directo
 Only use trusted local manifests.
 
 Options:
-  --out-dir <DIR>        Output directory for WAV takes and summary.json (required)
-  --server <URL>         Use HTTP /v1/audio/speech (e.g. http://127.0.0.1:8199) instead of speech tts
-  --speech <BIN>         speech binary path for CLI synthesis / ASR (default: speech)
-  --asr <MODEL|off>      Override manifest ASR checker (e.g. haas-ja-v1.5, qwen3-asr-0.6b, off)
-  --max-retries <N>      Override max seed attempts per line (1..50, default: manifest value or 3)
-  --timeout-ms <N>       HTTP request timeout in ms (default: 120000)
-  --max-bytes <N>        Maximum HTTP WAV response size in bytes (default: 67108864)
-  --no-audit             Skip audio QA (incomplete synthesis still retries and can fail)
-  --json                 Print machine-readable JSON summary
-  -h, --help             Show this help
+  --out-dir <DIR>           Output directory for WAV takes and summary.json (required)
+  --server <URL>            Default HTTP /v1/audio/speech URL
+  --drama-server <URL>      HTTP server URL for Drama-3 lines (overrides --server)
+  --irodori-server <URL>    HTTP server URL for Irodori lines (overrides --server)
+  --asr-server <URL>        HTTP server URL for /v1/audio/transcriptions QA
+  --elevenlabs-key <KEY>    ElevenLabs API key (default: ELEVENLABS_API_KEY env)
+  --elevenlabs-format <FMT> ElevenLabs output_format (default: auto)
+  --speech <BIN>            speech binary path for CLI synthesis / ASR (default: speech)
+  --ffmpeg <BIN>            ffmpeg binary path for MP3 decode (default: ffmpeg)
+  --asr <MODEL|off>         Override manifest ASR checker (e.g. qwen3-asr-0.6b, haas-ja-v1.5, off)
+  --max-retries <N>         Override max seed attempts per line (1..50, default: manifest value or 3)
+  --timeout-ms <N>          HTTP request timeout in ms (default: 120000)
+  --max-bytes <N>           Maximum HTTP WAV response size in bytes (default: 67108864)
+  --no-audit                Skip audio QA (incomplete synthesis still retries and can fail)
+  --json                    Print machine-readable JSON summary
+  -h, --help                Show this help
 `;
 
 const NUMERIC_OPTS = [
@@ -53,7 +62,12 @@ const NUMERIC_OPTS = [
   'speaker_kv_scale',
   'speaker_kv_min_t',
   'speaker_kv_max_layers',
+  'code_predictor_top_k',
+  'code_predictor_top_p',
+  'code_predictor_temperature',
 ];
+
+const BOOLEAN_OPTS = ['do_sample', 'experts_on_cpu', 'code_predictor_do_sample'];
 
 const STRING_OPTS = [
   'instructions',
@@ -154,6 +168,8 @@ export function buildContinuation(prevWavBuffer, prevText, opts = {}) {
 
 /** Build the JSON payload for OpenAI-compatible POST /v1/audio/speech. */
 export function buildHttpPayload(merged, seed, continuation) {
+  const engine = resolveEngine(merged);
+  const { disallowedOpts } = getEngineProfile(engine);
   const payload = {
     input: merged.text,
     voice: merged.voice ?? 'none',
@@ -162,14 +178,20 @@ export function buildHttpPayload(merged, seed, continuation) {
   };
   if (merged.model) payload.model = merged.model;
   for (const key of STRING_OPTS) {
-    if (merged[key] !== undefined) payload[key] = merged[key];
+    if (merged[key] !== undefined && !disallowedOpts.has(key)) payload[key] = merged[key];
   }
   for (const key of NUMERIC_OPTS) {
-    if (merged[key] !== undefined) payload[key] = merged[key];
+    if (merged[key] !== undefined && !disallowedOpts.has(key)) payload[key] = merged[key];
+  }
+  for (const key of BOOLEAN_OPTS) {
+    if (merged[key] !== undefined && !disallowedOpts.has(key)) payload[key] = Boolean(merged[key]);
   }
   if (continuation) {
     payload.original_audio = continuation.wavBuffer.toString('base64');
     payload.original_text = continuation.text;
+  }
+  if (merged.extra_body && typeof merged.extra_body === 'object') {
+    Object.assign(payload, merged.extra_body);
   }
   return payload;
 }
@@ -184,6 +206,8 @@ export function buildCliTtsArgs(
   continuationText
 ) {
   if (!merged.model) throw new Error(`Line "${merged.id}" requires "model" in CLI mode`);
+  const engine = resolveEngine(merged);
+  const { disallowedOpts } = getEngineProfile(engine);
   const args = ['tts', merged.model, '-o', outPath, '--seed', String(seed)];
   if (merged.voice_file) {
     const voiceName = merged.voice ?? 'custom';
@@ -193,10 +217,19 @@ export function buildCliTtsArgs(
     args.push('--voice', merged.voice);
   }
   for (const key of STRING_OPTS) {
-    if (merged[key] !== undefined) args.push(`--${key.replace(/_/g, '-')}`, String(merged[key]));
+    if (merged[key] !== undefined && !disallowedOpts.has(key)) {
+      args.push(`--${key.replace(/_/g, '-')}`, String(merged[key]));
+    }
   }
   for (const key of NUMERIC_OPTS) {
-    if (merged[key] !== undefined) args.push(`--${key.replace(/_/g, '-')}`, String(merged[key]));
+    if (merged[key] !== undefined && !disallowedOpts.has(key)) {
+      args.push(`--${key.replace(/_/g, '-')}`, String(merged[key]));
+    }
+  }
+  for (const key of BOOLEAN_OPTS) {
+    if (merged[key] !== undefined && !disallowedOpts.has(key)) {
+      args.push(`--${key.replace(/_/g, '-')}`, String(Boolean(merged[key])));
+    }
   }
   if (continuationPath && continuationText) {
     args.push('--original-audio', continuationPath, '--original-text', continuationText);
@@ -251,14 +284,36 @@ function httpLimits(ctx) {
   return { timeoutMs, maxBytes };
 }
 
-/** Synthesize one attempt via HTTP `/v1/audio/speech` or `speech tts` CLI and write `outPath`. */
+/** Synthesize one attempt via ElevenLabs, HTTP `/v1/audio/speech`, or `speech tts` CLI and write `outPath`. */
 export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
   const writeFile = deps.writeFile ?? fs.writeFile;
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const exec = deps.execFile ?? execFileAsync;
+  const engine = resolveEngine(merged);
 
-  if (ctx.server) {
-    const url = `${ctx.server.replace(/\/$/, '')}/v1/audio/speech`;
+  if (engine === 'elevenlabs') {
+    const { timeoutMs, maxBytes } = httpLimits(ctx);
+    const elSynth = deps.synthesizeElevenLabs ?? synthesizeElevenLabs;
+    const { wavBuffer, format, characterCost } = await elSynth(
+      { ...merged, seed },
+      {
+        apiKey: ctx.elevenLabsApiKey,
+        baseUrl: ctx.elevenLabsBaseUrl,
+        outputFormat: merged.output_format ?? ctx.elevenLabsOutputFormat ?? 'auto',
+        timeoutMs,
+        maxBytes,
+        ffmpeg: ctx.ffmpeg,
+      },
+      deps
+    );
+    parseWav(wavBuffer);
+    await writeFile(outPath, wavBuffer);
+    return { outPath, stop: 'complete', format, characterCost };
+  }
+
+  const serverUrl = resolveServerForEngine(engine, merged, ctx);
+  if (serverUrl) {
+    const url = `${serverUrl.replace(/\/$/, '')}/v1/audio/speech`;
     const payload = buildHttpPayload(merged, seed, ctx.continuation);
     const { timeoutMs, maxBytes } = httpLimits(ctx);
     const res = await fetchFn(url, {
@@ -318,7 +373,7 @@ export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
   }
 }
 
-/** Run the full script manifest with retry + QA + aligned v5 continuation. */
+/** Run the full script manifest with multi-engine routing, retry + QA, and aligned v5 continuation. */
 export async function runBatch(manifestPath, opts = {}, deps = {}) {
   const readFile = deps.readFile ?? fs.readFile;
   const writeFile = deps.writeFile ?? fs.writeFile;
@@ -334,16 +389,33 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
 
   const defaults = manifest.defaults ?? {};
   // Reject invalid limits before creating directories or synthesizing any line.
-  if (opts.server) httpLimits(opts);
+  if (opts.server || opts.dramaServer || opts.irodoriServer) httpLimits(opts);
   const lineConfigs = manifest.lines.map((line, i) => {
     const merged = { ...defaults, ...line };
+    const engine = resolveEngine(merged);
+    if (defaults.model && line.engine && !line.model) {
+      delete merged.model;
+    }
+    if (merged.continue_from && !getEngineProfile(engine).supportsContinuation) {
+      if (
+        line.engine ||
+        line.provider ||
+        engine === 'drama3' ||
+        engine === 'elevenlabs' ||
+        engine === 'qwen3-tts'
+      ) {
+        throw new Error(
+          `Line "${merged.id}" uses continue_from, which is only supported on Irodori v5 models (got engine "${engine}")`
+        );
+      }
+    }
     validateContinuationLimit(Number(merged.continuation_max_sec ?? 12));
     const { maxRetries, baseSeed } = validateRetryConfig(
       opts.maxRetries ?? merged.max_retries ?? 3,
       merged.seed ?? 100 + i * 10,
       `line "${merged.id}"`
     );
-    return { merged, maxRetries, baseSeed };
+    return { merged, engine, maxRetries, baseSeed };
   });
 
   await mkdir(candidatesDir, { recursive: true });
@@ -352,11 +424,21 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
   const failedIds = new Set();
   const results = [];
 
-  for (const { merged, maxRetries, baseSeed } of lineConfigs) {
+  for (const { merged, engine, maxRetries, baseSeed } of lineConfigs) {
+    const profile = getEngineProfile(engine);
     const asr = opts.asr !== undefined ? opts.asr : merged.asr;
     const doAudit = opts.audit !== false;
-    const isDrama = /drama/i.test(merged.model ?? '');
-    const defaultTailCheck = !isDrama;
+    const defaultTailCheck = profile.defaultTailCheck;
+    const detectedLang = detectLanguage(merged.text);
+    const lineLang =
+      merged.lang ??
+      (merged.language && merged.language !== 'auto'
+        ? String(merged.language).slice(0, 2)
+        : detectedLang !== 'auto'
+          ? detectedLang
+          : profile.defaultLang === 'auto'
+            ? 'ja'
+            : profile.defaultLang);
 
     let continuation = null;
     if (merged.continue_from) {
@@ -364,12 +446,19 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
         failedIds.add(merged.id);
         results.push({
           id: merged.id,
+          engine,
           file: null,
           text: merged.text,
           seed: null,
           ok: false,
           attempts: 0,
           issues: [`skipped: continuation source "${merged.continue_from}" failed QA`],
+        });
+        opts.onProgress?.({
+          id: merged.id,
+          status: 'skipped',
+          completed: results.length,
+          total: lineConfigs.length,
         });
         continue;
       }
@@ -390,13 +479,20 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       const seed = baseSeed + attempt;
       const candPath = path.join(candidatesDir, `${merged.id}_s${seed}.wav`);
-      const { stop } = await synthesizeAttempt(
+      const { stop, characterCost, format } = await synthesizeAttempt(
         merged,
         seed,
         candPath,
         {
           server: opts.server,
+          dramaServer: opts.dramaServer,
+          irodoriServer: opts.irodoriServer,
+          servers: opts.servers,
           speech: opts.speech,
+          ffmpeg: opts.ffmpeg,
+          elevenLabsApiKey: opts.elevenLabsApiKey,
+          elevenLabsBaseUrl: opts.elevenLabsBaseUrl,
+          elevenLabsOutputFormat: opts.elevenLabsOutputFormat,
           baseDir,
           continuation,
           timeoutMs: opts.timeoutMs,
@@ -410,6 +506,8 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
           seed,
           file: candPath,
           ok: stop === 'complete',
+          characterCost,
+          format,
           issues: stop === 'complete' ? [] : [`incomplete stop: ${stop}`],
         };
         attempts.push(record);
@@ -423,20 +521,26 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
       const qa = await audit(
         candPath,
         {
+          lang: lineLang,
           asr,
+          asrLang: merged.asr_lang,
+          asrPrompt: merged.asr_prompt,
+          asrServer: opts.asrServer ?? merged.asr_server,
           speech: opts.speech,
           expected: merged.nonverbal ? '' : (merged.expected ?? merged.text),
           nonverbal: Boolean(merged.nonverbal),
+          allowFillers: merged.allow_fillers,
           tailCheck:
             merged.tail_check !== undefined ? Boolean(merged.tail_check) : defaultTailCheck,
           minCoverage: merged.min_coverage ?? 0.7,
+          maxCharsPerSec: merged.max_cps,
         },
         deps
       );
       const issues = [...qa.issues];
       if (stop !== 'complete') issues.unshift(`incomplete synthesis stop: ${stop}`);
       const ok = qa.ok && stop === 'complete';
-      const record = { seed, file: candPath, ok, issues, audit: qa };
+      const record = { seed, file: candPath, ok, issues, audit: qa, characterCost, format };
       attempts.push(record);
       if (ok) {
         winner = record;
@@ -449,21 +553,34 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
       await copyFile(winner.file, finalPath);
       const entry = {
         id: merged.id,
+        engine,
         file: finalPath,
         text: merged.text,
         seed: winner.seed,
         ok: true,
         attempts: attempts.length,
         issues: [],
+        ...(winner.audit ? { audit: winner.audit } : {}),
+        ...(winner.characterCost !== undefined && winner.characterCost !== null
+          ? { characterCost: winner.characterCost }
+          : {}),
+        ...(winner.format ? { format: winner.format } : {}),
       };
       completed.set(merged.id, entry);
       results.push(entry);
+      opts.onProgress?.({
+        id: merged.id,
+        status: 'passed',
+        completed: results.length,
+        total: lineConfigs.length,
+      });
     } else {
       // Do NOT overwrite final <id>.wav or feed a failed take into downstream continuations.
       const last = attempts[attempts.length - 1];
       failedIds.add(merged.id);
       results.push({
         id: merged.id,
+        engine,
         file: null,
         failedCandidate: last.file,
         text: merged.text,
@@ -471,6 +588,13 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
         ok: false,
         attempts: attempts.length,
         issues: last.issues,
+        ...(last.audit ? { audit: last.audit } : {}),
+      });
+      opts.onProgress?.({
+        id: merged.id,
+        status: 'failed',
+        completed: results.length,
+        total: lineConfigs.length,
       });
     }
   }
@@ -493,8 +617,22 @@ export async function runBatch(manifestPath, opts = {}, deps = {}) {
 export async function main(argv, deps = {}) {
   const { flags, positionals } = parseArgs(argv, {
     booleans: ['audit', 'json', 'help'],
-    values: ['out-dir', 'server', 'speech', 'asr', 'max-retries', 'timeout-ms', 'max-bytes'],
-    defaults: { speech: 'speech', audit: true },
+    values: [
+      'out-dir',
+      'server',
+      'drama-server',
+      'irodori-server',
+      'asr-server',
+      'elevenlabs-key',
+      'elevenlabs-format',
+      'speech',
+      'ffmpeg',
+      'asr',
+      'max-retries',
+      'timeout-ms',
+      'max-bytes',
+    ],
+    defaults: { speech: 'speech', ffmpeg: 'ffmpeg', audit: true },
   });
   const log = deps.log ?? console.log;
   if (flags.help || positionals.length === 0 || !flags['out-dir']) {
@@ -507,7 +645,13 @@ export async function main(argv, deps = {}) {
     {
       outDir: flags['out-dir'],
       server: flags.server,
+      dramaServer: flags['drama-server'],
+      irodoriServer: flags['irodori-server'],
+      asrServer: flags['asr-server'],
+      elevenLabsApiKey: flags['elevenlabs-key'],
+      elevenLabsOutputFormat: flags['elevenlabs-format'],
       speech: flags.speech,
+      ffmpeg: flags.ffmpeg,
       asr: flags.asr,
       maxRetries: flags['max-retries'] !== undefined ? Number(flags['max-retries']) : undefined,
       timeoutMs: flags['timeout-ms'] !== undefined ? Number(flags['timeout-ms']) : undefined,

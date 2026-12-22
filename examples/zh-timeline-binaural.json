@@ -1,0 +1,32 @@
+{
+  "sample_rate": 48000,
+  "channels": 2,
+  "soft_knee": 0.78,
+  "clips": [
+    {
+      "id": "01_zh_welcome",
+      "file": "../work/takes/01_zh_welcome.wav",
+      "gap_ms": 250,
+      "fade_in_ms": 20,
+      "fade_out_ms": 25,
+      "pan": -0.35
+    },
+    {
+      "id": "02_ear_lick_sfx",
+      "file": "../work/takes/02_ear_lick_sfx.wav",
+      "crossfade_ms": 40,
+      "gain_db": 1.5,
+      "fade_out_ms": 120,
+      "pan": -0.85,
+      "pan_end": 0.75
+    },
+    {
+      "id": "03_zh_sleep_close",
+      "file": "../work/takes/03_zh_sleep_close.wav",
+      "gap_ms": 600,
+      "fade_in_ms": 20,
+      "fade_out_ms": 3000,
+      "pan": 0.35
+    }
+  ]
+}

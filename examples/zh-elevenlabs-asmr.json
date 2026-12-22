@@ -1,0 +1,26 @@
+{
+  "defaults": {
+    "engine": "elevenlabs",
+    "model_id": "eleven_v3",
+    "language": "zh",
+    "output_format": "auto",
+    "stability": 0.45,
+    "similarity_boost": 0.75,
+    "asr": "off",
+    "max_retries": 1
+  },
+  "lines": [
+    {
+      "id": "01_el_greet",
+      "voice_id": "REPLACE_WITH_YOUR_VOICE_ID",
+      "text": "[whispers] 嘿，听得见吗？[softly] 我把声音压得很轻很轻。",
+      "seed": 11
+    },
+    {
+      "id": "02_el_night",
+      "voice_id": "REPLACE_WITH_YOUR_VOICE_ID",
+      "text": "[sighs] 放松肩膀，跟着我一起慢慢呼气。[long pause][whispering] 晚安。",
+      "seed": 12
+    }
+  ]
+}

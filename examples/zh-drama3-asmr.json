@@ -1,0 +1,27 @@
+{
+  "defaults": {
+    "engine": "drama3",
+    "model": "drama-3",
+    "voice": "none",
+    "asr": "qwen3-asr-0.6b",
+    "asr_lang": "zh",
+    "max_retries": 3
+  },
+  "lines": [
+    {
+      "id": "01_intro",
+      "text": "[轻声贴耳][breathy sigh] 呼……已经这么晚了，还在熬夜吗？",
+      "seed": 101
+    },
+    {
+      "id": "02_comfort",
+      "text": "[轻叹] 把今天的压力都放下吧，我就在你耳边轻声陪着你。",
+      "seed": 102
+    },
+    {
+      "id": "03_countdown",
+      "text": "<whisper>跟着我慢慢呼吸……五、四、三、二、一……晚安，好梦。</whisper>",
+      "seed": 103
+    }
+  ]
+}

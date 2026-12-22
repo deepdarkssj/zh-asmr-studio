@@ -233,4 +233,65 @@ describe('make-voice helpers', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  test('rejects qwen3-tts voice files and uses qwen3-asr-0.6b for Chinese auto-transcript', async () => {
+    expect(() =>
+      buildVoiceArgs({ model: 'qwen3-tts-1.7b', out: 'v.gguf', inputs: ['a.wav'] })
+    ).toThrow(/qwen3-tts/i);
+
+    const execFile = vi
+      .fn()
+      .mockResolvedValueOnce({ stdout: '欢迎回来\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '', stderr: '' });
+    const res = await makeVoice(
+      {
+        model: 'drama-3',
+        out: '/tmp/zh_voice.gguf',
+        inputs: ['zh.wav'],
+        autoTranscript: true,
+        lang: 'zh',
+      },
+      {
+        readFile: async () => makeWavSec(12),
+        mkdir: vi.fn().mockResolvedValue(),
+        execFile,
+      }
+    );
+    expect(execFile).toHaveBeenNthCalledWith(1, 'speech', [
+      'asr',
+      'qwen3-asr-0.6b',
+      '--language',
+      'zh',
+      'zh.wav',
+    ]);
+    expect(res.transcripts).toEqual(['欢迎回来']);
+
+    // Default Japanese auto-transcript and explicit --asr-lang override via CLI
+    const execCli = vi
+      .fn()
+      .mockResolvedValueOnce({ stdout: 'おはよう\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '', stderr: '' });
+    const log = vi.fn();
+    expect(
+      await main(
+        [
+          '--model',
+          'drama-3',
+          '--lang',
+          'ja',
+          '--auto-transcript',
+          '--out',
+          '/tmp/ja_voice.gguf',
+          'ja.wav',
+        ],
+        {
+          readFile: async () => makeWavSec(10),
+          mkdir: vi.fn().mockResolvedValue(),
+          execFile: execCli,
+          log,
+        }
+      )
+    ).toBe(0);
+    expect(execCli).toHaveBeenNthCalledWith(1, 'speech', ['asr', 'haas-ja-v1.5', 'ja.wav']);
+  });
 });

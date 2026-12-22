@@ -8,12 +8,19 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileAsync, parseArgs, runIfMain } from './lib/cli.mjs';
+import { normalizeJa, normalizeText, normalizeZh } from './lib/text-norm.mjs';
 import { analyzeAudio, parseWav } from './lib/wav.mjs';
+
+export { normalizeJa, normalizeText, normalizeZh };
 
 const USAGE = `Usage: node scripts/audit-take.mjs <file.wav|dir> [options]
 
 Options:
+  --lang <ja|zh|auto>    Language for text normalization & defaults (default: ja)
   --asr <model|off>      Run speech.cpp ASR (e.g. haas-ja-v1.5, qwen3-asr-0.6b, off)
+  --asr-lang <lang>      Pass --language to speech asr (e.g. zh, ja)
+  --asr-prompt <text>    Pass --prompt hotwords to speech asr
+  --asr-server <url>     Use HTTP /v1/audio/transcriptions instead of speech asr CLI
   --speech <bin>         speech binary path (default: speech)
   --expected <text>      Expected spoken text (enables ASR coverage & rate check)
   --nonverbal            Flag any non-empty ASR output as a vocalized SFX leak
@@ -21,7 +28,7 @@ Options:
   --tail-threshold <dB>  Minimum 50 ms tail RMS drop in dB (default: 35)
   --no-tail-check        Skip the Irodori tail cut-off check (use for Drama 3)
   --min-duration <sec>   Minimum duration in seconds (default: 0.3)
-  --max-cps <n>          Maximum plausible speaking rate in chars/sec (default: 18)
+  --max-cps <n>          Maximum plausible speaking rate in chars/sec (default: 18 ja / 8 zh)
   --min-rms <dB>         Flag takes quieter than this RMS dBFS (default: -55)
   --json                 Print machine-readable JSON output
   -h, --help             Show this help
@@ -33,28 +40,6 @@ function parseFiniteNumber(raw, name, { min = -Infinity, max = Infinity } = {}) 
     throw new RangeError(`Invalid ${name}: "${raw}" (expected finite number in [${min}, ${max}])`);
   }
   return num;
-}
-
-/** Strip TTS tags, punctuation, and whitespace; fold katakana to hiragana for fair comparison. */
-export function normalizeJa(text) {
-  if (!text) return '';
-  const stripped = String(text)
-    .replace(/<\|[^|]*\|>/g, '')
-    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
-    .replace(/\[[^\]]*\]/g, '')
-    .replace(/[\s\p{P}\p{S}ー〜～…・]/gu, '')
-    .toLowerCase();
-  let out = '';
-  for (const ch of stripped) {
-    const code = ch.codePointAt(0);
-    // Katakana U+30A1..U+30F6 -> Hiragana U+3041..U+3096
-    if (code >= 0x30a1 && code <= 0x30f6) {
-      out += String.fromCodePoint(code - 0x60);
-    } else {
-      out += ch;
-    }
-  }
-  return out;
 }
 
 /** Compute Longest Common Subsequence length over Unicode code-point arrays (order-sensitive). */
@@ -82,10 +67,17 @@ function lcsLength(a, b) {
  * coverage) or non-verbal silence rules.
  */
 export function checkTranscript(expected, heard, opts = {}) {
-  const normHeard = normalizeJa(heard);
+  const lang = opts.lang ?? 'ja';
+  const normHeard = normalizeText(heard, lang);
   const heardChars = [...normHeard];
   if (opts.nonverbal) {
-    const leaked = heardChars.length > 0;
+    const allowed = new Set(
+      Array.isArray(opts.allowFillers)
+        ? opts.allowFillers.flatMap((item) => [...normalizeText(item, lang)])
+        : []
+    );
+    const leakedChars = allowed.size > 0 ? heardChars.filter((c) => !allowed.has(c)) : heardChars;
+    const leaked = leakedChars.length > 0;
     return {
       mode: 'nonverbal',
       passed: !leaked,
@@ -96,7 +88,7 @@ export function checkTranscript(expected, heard, opts = {}) {
     };
   }
 
-  const normExpected = normalizeJa(expected);
+  const normExpected = normalizeText(expected, lang);
   const expectedChars = [...normExpected];
   if (expectedChars.length === 0) {
     return {
@@ -128,12 +120,49 @@ export function checkTranscript(expected, heard, opts = {}) {
   };
 }
 
-/** Run `speech asr <model> <filePath>` via UTF-8 safe execFile. */
+/** Run `speech asr` CLI or OpenAI-compatible HTTP `/v1/audio/transcriptions`. */
 export async function runAsr(filePath, opts = {}, deps = {}) {
+  const model = opts.asrModel ?? 'haas-ja-v1.5';
+  if (opts.asrServer) {
+    const readFile = deps.readFile ?? fs.readFile;
+    const fetchFn = deps.fetch ?? globalThis.fetch;
+    const audioBuf = await readFile(filePath);
+    const form = new FormData();
+    form.append('file', new Blob([audioBuf], { type: 'audio/wav' }), path.basename(filePath));
+    form.append('model', model);
+    form.append('response_format', 'text');
+    if (opts.asrLang) form.append('language', opts.asrLang);
+    if (opts.asrPrompt) form.append('prompt', opts.asrPrompt);
+    const url = `${opts.asrServer.replace(/\/$/, '')}/v1/audio/transcriptions`;
+    const res = await fetchFn(url, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
+    });
+    if (!res.ok) {
+      const errText = typeof res.text === 'function' ? await res.text() : '';
+      throw new Error(`ASR HTTP ${res.status} from ${url}: ${errText.slice(0, 300)}`);
+    }
+    const body = await res.text();
+    const trimmed = body.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        return String(parsed.text ?? '').trim();
+      } catch {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+
   const exec = deps.execFile ?? execFileAsync;
   const speechBin = opts.speech ?? 'speech';
-  const model = opts.asrModel ?? 'haas-ja-v1.5';
-  const { stdout } = await exec(speechBin, ['asr', model, filePath]);
+  const args = ['asr', model];
+  if (opts.asrLang) args.push('--language', opts.asrLang);
+  if (opts.asrPrompt) args.push('--prompt', opts.asrPrompt);
+  args.push(filePath);
+  const { stdout } = await exec(speechBin, args);
   return stdout.trim();
 }
 
@@ -142,6 +171,7 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
   const readFile = deps.readFile ?? fs.readFile;
   const buf = await readFile(filePath);
   const wav = parseWav(buf);
+  const lang = opts.lang ?? 'ja';
   const tailThresholdDb = parseFiniteNumber(opts.tailThresholdDb ?? 35, 'tailThresholdDb', {
     min: 0,
     max: 120,
@@ -151,7 +181,8 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
     min: 0,
     max: 3600,
   });
-  const maxCharsPerSec = parseFiniteNumber(opts.maxCharsPerSec ?? 18, 'maxCharsPerSec', {
+  const defaultMaxCps = lang === 'zh' ? 8 : 18;
+  const maxCharsPerSec = parseFiniteNumber(opts.maxCharsPerSec ?? defaultMaxCps, 'maxCharsPerSec', {
     min: 1,
     max: 200,
   });
@@ -180,7 +211,7 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
     );
   }
   if (!opts.nonverbal && opts.expected && stats.durationSec > 0) {
-    const expectedChars = [...normalizeJa(opts.expected)].length;
+    const expectedChars = [...normalizeText(opts.expected, lang)].length;
     const cps = expectedChars / stats.durationSec;
     if (expectedChars >= 4 && cps > maxCharsPerSec) {
       issues.push(
@@ -192,10 +223,25 @@ export async function auditTake(filePath, opts = {}, deps = {}) {
   let asr = null;
   const shouldRunAsr = opts.asr !== 'off' && Boolean(opts.asr || opts.expected || opts.nonverbal);
   if (shouldRunAsr) {
-    const asrModel = opts.asr || 'haas-ja-v1.5';
-    const heard = await runAsr(filePath, { speech: opts.speech, asrModel }, deps);
+    const asrModel = opts.asr || (lang === 'zh' ? 'qwen3-asr-0.6b' : 'haas-ja-v1.5');
+    const asrLang =
+      opts.asrLang ?? (lang === 'zh' && /qwen3-asr/i.test(asrModel) ? 'zh' : undefined);
+    const heard = await runAsr(
+      filePath,
+      {
+        speech: opts.speech,
+        asrModel,
+        asrLang,
+        asrPrompt: opts.asrPrompt,
+        asrServer: opts.asrServer,
+        timeoutMs: opts.timeoutMs,
+      },
+      deps
+    );
     asr = checkTranscript(opts.expected ?? '', heard, {
+      lang,
       nonverbal: Boolean(opts.nonverbal),
+      allowFillers: opts.allowFillers,
       minCoverage,
     });
     asr.model = asrModel;
@@ -261,7 +307,11 @@ export async function main(argv, deps = {}) {
   const { flags, positionals } = parseArgs(argv, {
     booleans: ['nonverbal', 'tail-check', 'json', 'help'],
     values: [
+      'lang',
       'asr',
+      'asr-lang',
+      'asr-prompt',
+      'asr-server',
       'speech',
       'expected',
       'min-coverage',
@@ -270,7 +320,7 @@ export async function main(argv, deps = {}) {
       'max-cps',
       'min-rms',
     ],
-    defaults: { speech: 'speech', 'tail-check': true },
+    defaults: { lang: 'ja', speech: 'speech', 'tail-check': true },
   });
   if (flags.help || positionals.length === 0) {
     (deps.log ?? console.log)(USAGE.trimEnd());
@@ -278,14 +328,18 @@ export async function main(argv, deps = {}) {
   }
 
   const opts = {
+    lang: flags.lang,
     asr: flags.asr,
+    asrLang: flags['asr-lang'],
+    asrPrompt: flags['asr-prompt'],
+    asrServer: flags['asr-server'],
     speech: flags.speech,
     expected: flags.expected,
     nonverbal: Boolean(flags.nonverbal),
     minCoverage: flags['min-coverage'] !== undefined ? Number(flags['min-coverage']) : 0.7,
     tailThresholdDb: flags['tail-threshold'] !== undefined ? Number(flags['tail-threshold']) : 35,
     minDurationSec: flags['min-duration'] !== undefined ? Number(flags['min-duration']) : 0.3,
-    maxCharsPerSec: flags['max-cps'] !== undefined ? Number(flags['max-cps']) : 18,
+    maxCharsPerSec: flags['max-cps'] !== undefined ? Number(flags['max-cps']) : undefined,
     tailCheck: flags['tail-check'] !== false,
     minRmsDb: flags['min-rms'] !== undefined ? Number(flags['min-rms']) : -55,
   };

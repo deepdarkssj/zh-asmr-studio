@@ -555,4 +555,100 @@ describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  test('routes hybrid Drama-3 + ElevenLabs manifests, filters disallowed opts, and handles continue_from guard', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jtts-hybrid-'));
+    try {
+      const { buildCliTtsArgs, buildHttpPayload } = await import('../batch-tts.mjs');
+      const dramaPayload = buildHttpPayload(
+        {
+          id: 'd1',
+          engine: 'drama3',
+          model: 'drama-3',
+          text: '你好',
+          instructions: 'should strip',
+          cfg_scale_tag: 8,
+          experts_on_cpu: true,
+          extra_body: { custom_flag: 1 },
+        },
+        7
+      );
+      expect(dramaPayload.instructions).toBeUndefined();
+      expect(dramaPayload.cfg_scale_tag).toBeUndefined();
+      expect(dramaPayload.experts_on_cpu).toBe(true);
+      expect(dramaPayload.custom_flag).toBe(1);
+
+      const dramaArgs = buildCliTtsArgs(
+        {
+          id: 'd1',
+          engine: 'drama3',
+          model: 'drama-3',
+          text: '你好',
+          instructions: 'should strip',
+          experts_on_cpu: true,
+        },
+        7,
+        'out.wav',
+        dir
+      );
+      expect(dramaArgs).not.toContain('--instructions');
+      expect(dramaArgs).toContain('--experts-on-cpu');
+
+      const goodWav = encodeWav(new Float32Array(22050).fill(0.1), 44100);
+      const manifestPath = path.join(dir, 'hybrid.json');
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({
+          defaults: { model: 'drama-3', asr: 'off' },
+          lines: [
+            { id: '01_d', engine: 'drama3', text: '欢迎回来', seed: 1 },
+            { id: '02_el', engine: 'elevenlabs', voice_id: 'v1', text: '晚安', seed: 2 },
+          ],
+        }),
+        'utf8'
+      );
+
+      const progressEvents = [];
+      const synthEl = vi.fn().mockResolvedValue({
+        wavBuffer: goodWav,
+        format: 'pcm_44100',
+        characterCost: 6,
+      });
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        headers: { get: () => 'complete' },
+        arrayBuffer: async () =>
+          goodWav.buffer.slice(goodWav.byteOffset, goodWav.byteOffset + goodWav.byteLength),
+      });
+      const summary = await runBatch(
+        manifestPath,
+        {
+          outDir: path.join(dir, 'out'),
+          dramaServer: 'http://127.0.0.1:8201',
+          onProgress: (ev) => progressEvents.push(ev),
+        },
+        { fetch: fetchMock, synthesizeElevenLabs: synthEl }
+      );
+      expect(summary.passed).toBe(2);
+      expect(summary.lines[1].characterCost).toBe(6);
+      expect(summary.lines[1].format).toBe('pcm_44100');
+      expect(progressEvents).toHaveLength(2);
+
+      const badCont = path.join(dir, 'bad_cont.json');
+      await fs.writeFile(
+        badCont,
+        JSON.stringify({
+          lines: [
+            { id: '01_d', engine: 'drama3', model: 'drama-3', text: 'a', continue_from: 'prev' },
+          ],
+        }),
+        'utf8'
+      );
+      await expect(runBatch(badCont, { outDir: path.join(dir, 'out_bad') })).rejects.toThrow(
+        /only supported on Irodori/
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

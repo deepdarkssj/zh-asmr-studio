@@ -157,6 +157,11 @@ export function buildVoiceArgs(opts) {
   const wavInputs = opts.inputs.filter((p) => p.toLowerCase().endsWith('.wav'));
   const transcripts = opts.transcripts ?? [];
   const isDrama = /drama/i.test(opts.model);
+  if (/qwen3-tts/i.test(opts.model)) {
+    throw new Error(
+      'qwen3-tts uses built-in preset speakers and does not support .voice.gguf voice files'
+    );
+  }
   if (isDrama && wavInputs.length > 0 && transcripts.length === 0) {
     throw new Error(
       'Drama 3 models require exact --transcript text for each WAV (or pass --auto-transcript)'
@@ -246,10 +251,15 @@ export async function makeVoice(opts, deps = {}) {
 
   let transcripts = [...(opts.transcripts ?? [])];
   if (opts.autoTranscript) {
-    const asrModel = opts.asr ?? 'haas-ja-v1.5';
+    const asrModel = opts.asr ?? (opts.lang === 'zh' ? 'qwen3-asr-0.6b' : 'haas-ja-v1.5');
+    const asrLang =
+      opts.asrLang ?? (opts.lang === 'zh' && /qwen3-asr/i.test(asrModel) ? 'zh' : undefined);
     transcripts = [];
     for (const ref of durations) {
-      const { stdout } = await exec(speechBin, ['asr', asrModel, ref.file]);
+      const asrArgs = ['asr', asrModel];
+      if (asrLang) asrArgs.push('--language', asrLang);
+      asrArgs.push(ref.file);
+      const { stdout } = await exec(speechBin, asrArgs);
       const text = stdout.trim();
       if (!text) throw new Error(`ASR (${asrModel}) returned empty transcript for ${ref.file}`);
       transcripts.push(text);
@@ -268,7 +278,9 @@ export async function main(argv, deps = {}) {
     values: [
       'model',
       'out',
+      'lang',
       'asr',
+      'asr-lang',
       'lufs',
       'device',
       'speech',
@@ -278,7 +290,7 @@ export async function main(argv, deps = {}) {
       'max-sec',
     ],
     repeatable: ['transcript', 'speaker'],
-    defaults: { asr: 'haas-ja-v1.5', device: 'cpu', speech: 'speech', ffmpeg: 'ffmpeg' },
+    defaults: { device: 'cpu', speech: 'speech', ffmpeg: 'ffmpeg' },
   });
   const log = deps.log ?? console.log;
 
@@ -320,7 +332,9 @@ export async function main(argv, deps = {}) {
       inputs: positionals,
       transcripts: flags.transcript,
       autoTranscript: Boolean(flags['auto-transcript']),
+      lang: flags.lang,
       asr: flags.asr,
+      asrLang: flags['asr-lang'],
       speakers: flags.speaker,
       lufs: flags.lufs !== undefined ? Number(flags.lufs) : undefined,
       keepLoudness: Boolean(flags['keep-loudness']),
