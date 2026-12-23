@@ -316,24 +316,49 @@ export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
     const url = `${serverUrl.replace(/\/$/, '')}/v1/audio/speech`;
     const payload = buildHttpPayload(merged, seed, ctx.continuation);
     const { timeoutMs, maxBytes } = httpLimits(ctx);
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) {
-      let errText = '';
-      if (res.body && typeof res.body.getReader === 'function') {
+    const postSpeech = (bodyObj) =>
+      fetchFn(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyObj),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    const readErrorText = async (response) => {
+      if (response.body && typeof response.body.getReader === 'function') {
         try {
-          errText = (await readBoundedBytes(res, MAX_ERROR_BODY_BYTES)).toString('utf8');
+          return (await readBoundedBytes(response, MAX_ERROR_BODY_BYTES)).toString('utf8');
         } catch {
-          errText = '(response body truncated)';
+          return '(response body truncated)';
         }
-      } else if (typeof res.text === 'function') {
-        errText = await res.text();
       }
-      throw new Error(`HTTP ${res.status} from ${url}: ${errText.slice(0, 300)}`);
+      if (typeof response.text === 'function') {
+        return response.text();
+      }
+      return '';
+    };
+    let res = await postSpeech(payload);
+    if (!res.ok) {
+      let errText = await readErrorText(res);
+      if (res.status === 404) {
+        const servedMatch = String(errText).match(/this server serves "([^"]+)"/i);
+        const servedModel = servedMatch ? servedMatch[1] : null;
+        const canOmitModel = /leave "model" out/i.test(errText);
+        if ((servedModel && servedModel !== payload.model) || (canOmitModel && payload.model)) {
+          const retryPayload = { ...payload };
+          if (servedModel) {
+            retryPayload.model = servedModel;
+          } else {
+            delete retryPayload.model;
+          }
+          res = await postSpeech(retryPayload);
+          if (!res.ok) {
+            errText = await readErrorText(res);
+          }
+        }
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from ${url}: ${errText.slice(0, 300)}`);
+      }
     }
     const buf = await readBoundedBytes(res, maxBytes);
     // Validate the WAV payload before writing it to disk.

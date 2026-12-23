@@ -350,4 +350,89 @@ describe('auditTake and auditTarget', () => {
     );
     expect(clipLong.ok).toBe(false);
   });
+
+  test('retries HTTP /v1/audio/transcriptions on 404 served-model hint or omits model', async () => {
+    const cleanWav = makeCleanWav();
+    const { runAsr } = await import('../audit-take.mjs');
+
+    const fetchWithHint = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () =>
+          'The model "qwen3-asr-0.6b" is not served here; this server serves "Qwen3-ASR-0.6B". Name it in "model" or leave "model" out.',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => '欢迎回来',
+      });
+    const text1 = await runAsr(
+      'a.wav',
+      {
+        asrServer: 'http://127.0.0.1:8203',
+        asrModel: 'qwen3-asr-0.6b',
+        asrLang: 'zh',
+      },
+      { readFile: async () => cleanWav, fetch: fetchWithHint }
+    );
+    expect(text1).toBe('欢迎回来');
+    expect(fetchWithHint).toHaveBeenCalledTimes(2);
+    expect(fetchWithHint.mock.calls[0][1].body.get('model')).toBe('qwen3-asr-0.6b');
+    expect(fetchWithHint.mock.calls[1][1].body.get('model')).toBe('Qwen3-ASR-0.6B');
+
+    const fetchOmit = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () => 'Model not found. You may leave "model" out.',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        text: async () => '晚安',
+      });
+    const text2 = await runAsr(
+      'a.wav',
+      { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+      { readFile: async () => cleanWav, fetch: fetchOmit }
+    );
+    expect(text2).toBe('晚安');
+    expect(fetchOmit).toHaveBeenCalledTimes(2);
+    expect(fetchOmit.mock.calls[1][1].body.has('model')).toBe(false);
+
+    const fetchRetryFail = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () => 'this server serves "Qwen3-ASR-0.6B"',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'server boom',
+      });
+    await expect(
+      runAsr(
+        'a.wav',
+        { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+        { readFile: async () => cleanWav, fetch: fetchRetryFail }
+      )
+    ).rejects.toThrow(/ASR HTTP 500/);
+
+    const fetchPlain404 = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => 'route not found',
+    });
+    await expect(
+      runAsr(
+        'a.wav',
+        { asrServer: 'http://127.0.0.1:8203', asrModel: 'qwen3-asr-0.6b' },
+        { readFile: async () => cleanWav, fetch: fetchPlain404 }
+      )
+    ).rejects.toThrow(/ASR HTTP 404/);
+    expect(fetchPlain404).toHaveBeenCalledTimes(1);
+  });
 });

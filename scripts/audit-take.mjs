@@ -120,6 +120,21 @@ export function checkTranscript(expected, heard, opts = {}) {
   };
 }
 
+function parseServedModelHint(errText) {
+  const match = String(errText ?? '').match(/this server serves "([^"]+)"/i);
+  return match ? match[1] : null;
+}
+
+function buildAsrForm(audioBuf, filePath, model, opts) {
+  const form = new FormData();
+  form.append('file', new Blob([audioBuf], { type: 'audio/wav' }), path.basename(filePath));
+  if (model) form.append('model', model);
+  form.append('response_format', 'text');
+  if (opts.asrLang) form.append('language', opts.asrLang);
+  if (opts.asrPrompt) form.append('prompt', opts.asrPrompt);
+  return form;
+}
+
 /** Run `speech asr` CLI or OpenAI-compatible HTTP `/v1/audio/transcriptions`. */
 export async function runAsr(filePath, opts = {}, deps = {}) {
   const model = opts.asrModel ?? 'haas-ja-v1.5';
@@ -127,21 +142,29 @@ export async function runAsr(filePath, opts = {}, deps = {}) {
     const readFile = deps.readFile ?? fs.readFile;
     const fetchFn = deps.fetch ?? globalThis.fetch;
     const audioBuf = await readFile(filePath);
-    const form = new FormData();
-    form.append('file', new Blob([audioBuf], { type: 'audio/wav' }), path.basename(filePath));
-    form.append('model', model);
-    form.append('response_format', 'text');
-    if (opts.asrLang) form.append('language', opts.asrLang);
-    if (opts.asrPrompt) form.append('prompt', opts.asrPrompt);
     const url = `${opts.asrServer.replace(/\/$/, '')}/v1/audio/transcriptions`;
-    const res = await fetchFn(url, {
-      method: 'POST',
-      body: form,
-      signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
-    });
+    const postForm = (targetModel) =>
+      fetchFn(url, {
+        method: 'POST',
+        body: buildAsrForm(audioBuf, filePath, targetModel, opts),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
+      });
+    let res = await postForm(model);
     if (!res.ok) {
-      const errText = typeof res.text === 'function' ? await res.text() : '';
-      throw new Error(`ASR HTTP ${res.status} from ${url}: ${errText.slice(0, 300)}`);
+      let errText = typeof res.text === 'function' ? await res.text() : '';
+      if (res.status === 404) {
+        const servedModel = parseServedModelHint(errText);
+        const canOmitModel = /leave "model" out/i.test(errText);
+        if ((servedModel && servedModel !== model) || canOmitModel) {
+          res = await postForm(servedModel ?? null);
+          if (!res.ok) {
+            errText = typeof res.text === 'function' ? await res.text() : '';
+          }
+        }
+      }
+      if (!res.ok) {
+        throw new Error(`ASR HTTP ${res.status} from ${url}: ${errText.slice(0, 300)}`);
+      }
     }
     const body = await res.text();
     const trimmed = body.trim();

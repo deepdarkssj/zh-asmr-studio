@@ -651,4 +651,80 @@ describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  test('retries HTTP /v1/audio/speech on 404 served-model hint', async () => {
+    const goodWav = makeWav(0.6, 16000);
+    const writeFile = vi.fn();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () =>
+          'The model "irodori-tts-v5" is not served here; this server serves "Irodori-TTS-1.3B-v5". Name it in "model" or leave "model" out.',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => 'complete' },
+        arrayBuffer: async () =>
+          goodWav.buffer.slice(goodWav.byteOffset, goodWav.byteOffset + goodWav.byteLength),
+      });
+    const res = await synthesizeAttempt(
+      { id: '01_i', engine: 'irodori', model: 'irodori-tts-v5', text: 'ちゅっ' },
+      42,
+      'out.wav',
+      { irodoriServer: 'http://127.0.0.1:8202', baseDir: '.' },
+      { fetch: fetchMock, writeFile }
+    );
+    expect(res.stop).toBe('complete');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe('irodori-tts-v5');
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).model).toBe('Irodori-TTS-1.3B-v5');
+    expect(writeFile).toHaveBeenCalledTimes(1);
+
+    const fetchOmit = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () => 'Unknown model. You may leave "model" out.',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => 'complete' },
+        arrayBuffer: async () =>
+          goodWav.buffer.slice(goodWav.byteOffset, goodWav.byteOffset + goodWav.byteLength),
+      });
+    await synthesizeAttempt(
+      { id: '02_i', engine: 'irodori', model: 'irodori-tts-v5', text: 'ちゅっ' },
+      43,
+      'out2.wav',
+      { irodoriServer: 'http://127.0.0.1:8202', baseDir: '.' },
+      { fetch: fetchOmit, writeFile }
+    );
+    expect(fetchOmit).toHaveBeenCalledTimes(2);
+    expect('model' in JSON.parse(fetchOmit.mock.calls[1][1].body)).toBe(false);
+
+    const fetchRetryFail = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () => 'this server serves "Irodori-TTS-1.3B-v5"',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'boom',
+      });
+    await expect(
+      synthesizeAttempt(
+        { id: '03_i', engine: 'irodori', model: 'irodori-tts-v5', text: 'ちゅっ' },
+        44,
+        'out3.wav',
+        { irodoriServer: 'http://127.0.0.1:8202', baseDir: '.' },
+        { fetch: fetchRetryFail, writeFile }
+      )
+    ).rejects.toThrow(/HTTP 500/);
+  });
 });
