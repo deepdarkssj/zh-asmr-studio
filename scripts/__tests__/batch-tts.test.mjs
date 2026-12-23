@@ -743,4 +743,47 @@ describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
       )
     ).rejects.toThrow(/HTTP 503/);
   });
+
+  test('omits speaker-ref options when voice is none and voice_caption options when voice is set on irodori', () => {
+    const noRefLine = {
+      id: 'sfx_no_ref',
+      engine: 'irodori',
+      model: 'irodori-tts-v5',
+      voice: 'none',
+      text: '<soft>んっ……</soft>',
+      cfg_scale_tag: 8.1,
+      cfg_scale_speaker: 3.1,
+      speaker_kv_scale: 1.5,
+      voice_caption: '若い女性の声',
+      cfg_scale_voice_caption: 3.0,
+    };
+    const noRefHttp = buildHttpPayload(noRefLine, 1);
+    expect(noRefHttp.cfg_scale_tag).toBe(8.1);
+    expect(noRefHttp.voice_caption).toBe('若い女性の声');
+    expect(noRefHttp.cfg_scale_voice_caption).toBe(3.0);
+    expect('cfg_scale_speaker' in noRefHttp).toBe(false);
+    expect('speaker_kv_scale' in noRefHttp).toBe(false);
+
+    const noRefCli = buildCliTtsArgs({ ...noRefLine, voice: undefined }, 1, 'out.wav', '.');
+    expect(noRefCli).toContain('--cfg-scale-tag');
+    expect(noRefCli).toContain('--voice-caption');
+    expect(noRefCli).not.toContain('--cfg-scale-speaker');
+    expect(noRefCli).not.toContain('--speaker-kv-scale');
+
+    const withRefLine = { ...noRefLine, voice: 'echan' };
+    const withRefHttp = buildHttpPayload(withRefLine, 2);
+    expect(withRefHttp.cfg_scale_speaker).toBe(3.1);
+    expect(withRefHttp.speaker_kv_scale).toBe(1.5);
+    expect('voice_caption' in withRefHttp).toBe(false);
+    expect('cfg_scale_voice_caption' in withRefHttp).toBe(false);
+
+    const withFileCli = buildCliTtsArgs(
+      { ...noRefLine, voice: 'none', voice_file: 'a.voice.gguf' },
+      2,
+      'out.wav',
+      '.'
+    );
+    expect(withFileCli).toContain('--cfg-scale-speaker');
+    expect(withFileCli).not.toContain('--voice-caption');
+  });
 });

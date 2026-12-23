@@ -82,6 +82,35 @@ const STRING_OPTS = [
   'codec_decoder',
 ];
 
+const SPEAKER_REF_ONLY_OPTS = new Set([
+  'cfg_scale_speaker',
+  'speaker_kv_scale',
+  'speaker_kv_min_t',
+  'speaker_kv_max_layers',
+]);
+
+const VOICE_DESIGN_ONLY_OPTS = new Set([
+  'voice_caption',
+  'cfg_scale_voice_caption',
+  'cfg_min_t_voice_caption',
+]);
+
+function hasSpeakerReference(merged) {
+  if (merged.voice_file) return true;
+  const voice = typeof merged.voice === 'string' ? merged.voice.trim().toLowerCase() : '';
+  return Boolean(voice && voice !== 'none');
+}
+
+function isOptAllowed(engine, key, merged, disallowedOpts) {
+  if (disallowedOpts.has(key)) return false;
+  if (engine === 'irodori') {
+    const hasRef = hasSpeakerReference(merged);
+    if (!hasRef && SPEAKER_REF_ONLY_OPTS.has(key)) return false;
+    if (hasRef && VOICE_DESIGN_ONLY_OPTS.has(key)) return false;
+  }
+  return true;
+}
+
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 const DEFAULT_HTTP_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
@@ -183,13 +212,19 @@ export function buildHttpPayload(merged, seed, continuation) {
   };
   if (merged.model) payload.model = merged.model;
   for (const key of STRING_OPTS) {
-    if (merged[key] !== undefined && !disallowedOpts.has(key)) payload[key] = merged[key];
+    if (merged[key] !== undefined && isOptAllowed(engine, key, merged, disallowedOpts)) {
+      payload[key] = merged[key];
+    }
   }
   for (const key of NUMERIC_OPTS) {
-    if (merged[key] !== undefined && !disallowedOpts.has(key)) payload[key] = merged[key];
+    if (merged[key] !== undefined && isOptAllowed(engine, key, merged, disallowedOpts)) {
+      payload[key] = merged[key];
+    }
   }
   for (const key of BOOLEAN_OPTS) {
-    if (merged[key] !== undefined && !disallowedOpts.has(key)) payload[key] = Boolean(merged[key]);
+    if (merged[key] !== undefined && isOptAllowed(engine, key, merged, disallowedOpts)) {
+      payload[key] = Boolean(merged[key]);
+    }
   }
   if (continuation) {
     payload.original_audio = continuation.wavBuffer.toString('base64');
@@ -222,17 +257,17 @@ export function buildCliTtsArgs(
     args.push('--voice', merged.voice);
   }
   for (const key of STRING_OPTS) {
-    if (merged[key] !== undefined && !disallowedOpts.has(key)) {
+    if (merged[key] !== undefined && isOptAllowed(engine, key, merged, disallowedOpts)) {
       args.push(`--${key.replace(/_/g, '-')}`, String(merged[key]));
     }
   }
   for (const key of NUMERIC_OPTS) {
-    if (merged[key] !== undefined && !disallowedOpts.has(key)) {
+    if (merged[key] !== undefined && isOptAllowed(engine, key, merged, disallowedOpts)) {
       args.push(`--${key.replace(/_/g, '-')}`, String(merged[key]));
     }
   }
   for (const key of BOOLEAN_OPTS) {
-    if (merged[key] !== undefined && !disallowedOpts.has(key)) {
+    if (merged[key] !== undefined && isOptAllowed(engine, key, merged, disallowedOpts)) {
       args.push(`--${key.replace(/_/g, '-')}`, String(Boolean(merged[key])));
     }
   }
