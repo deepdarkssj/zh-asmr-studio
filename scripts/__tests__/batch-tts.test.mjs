@@ -661,7 +661,12 @@ describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
         ok: false,
         status: 404,
         text: async () =>
-          'The model "irodori-tts-v5" is not served here; this server serves "Irodori-TTS-1.3B-v5". Name it in "model" or leave "model" out.',
+          JSON.stringify({
+            error: {
+              message:
+                'The model "irodori-tts-v5" is not served here; this server serves "Irodori-TTS-1.3B-v5". Name it in "model" or leave "model" out.',
+            },
+          }),
       })
       .mockResolvedValueOnce({
         ok: true,
@@ -726,5 +731,16 @@ describe('batch-tts synthesis, retry safety, and HTTP limits', () => {
         { fetch: fetchRetryFail, writeFile }
       )
     ).rejects.toThrow(/HTTP 500/);
+
+    const fetchBareError = vi.fn().mockResolvedValueOnce({ ok: false, status: 503 });
+    await expect(
+      synthesizeAttempt(
+        { id: '04_i', engine: 'irodori', model: 'irodori-tts-v5', text: 'ちゅっ' },
+        45,
+        'out4.wav',
+        { irodoriServer: 'http://127.0.0.1:8202', baseDir: '.' },
+        { fetch: fetchBareError, writeFile }
+      )
+    ).rejects.toThrow(/HTTP 503/);
   });
 });

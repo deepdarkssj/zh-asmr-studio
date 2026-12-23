@@ -223,3 +223,30 @@ export function resolveServerForEngine(engine, merged = {}, opts = {}) {
   if (merged.servers?.[engine]) return merged.servers[engine];
   return opts.server;
 }
+
+/**
+ * Parse a speech.cpp HTTP 404 error body (raw text or JSON with escaped quotes)
+ * and return a one-shot retry directive when the server names its served model
+ * or allows omitting "model".
+ */
+export function resolveServedModelRetry(errText, currentModel) {
+  let msg = String(errText);
+  if (msg.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msg);
+      const extracted = parsed?.error?.message ?? parsed?.message;
+      if (typeof extracted === 'string') msg = extracted;
+    } catch {
+      // Keep raw string for truncated or non-JSON bodies.
+    }
+  }
+  const servedMatch = msg.match(/this server serves \\?"([^"\\]+)\\?"/i);
+  const servedModel = servedMatch ? servedMatch[1] : null;
+  if (servedModel && servedModel !== currentModel) {
+    return { retry: true, model: servedModel };
+  }
+  if (/leave \\?"model\\?" out/i.test(msg) && currentModel) {
+    return { retry: true, model: null };
+  }
+  return { retry: false, model: null };
+}

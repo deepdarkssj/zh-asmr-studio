@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileAsync, parseArgs, runIfMain } from './lib/cli.mjs';
+import { resolveServedModelRetry } from './lib/engines.mjs';
 import { normalizeJa, normalizeText, normalizeZh } from './lib/text-norm.mjs';
 import { analyzeAudio, parseWav } from './lib/wav.mjs';
 
@@ -120,11 +121,6 @@ export function checkTranscript(expected, heard, opts = {}) {
   };
 }
 
-function parseServedModelHint(errText) {
-  const match = String(errText ?? '').match(/this server serves "([^"]+)"/i);
-  return match ? match[1] : null;
-}
-
 function buildAsrForm(audioBuf, filePath, model, opts) {
   const form = new FormData();
   form.append('file', new Blob([audioBuf], { type: 'audio/wav' }), path.basename(filePath));
@@ -149,16 +145,16 @@ export async function runAsr(filePath, opts = {}, deps = {}) {
         body: buildAsrForm(audioBuf, filePath, targetModel, opts),
         signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
       });
+    const readText = (r) => (typeof r.text === 'function' ? r.text() : '');
     let res = await postForm(model);
     if (!res.ok) {
-      let errText = typeof res.text === 'function' ? await res.text() : '';
+      let errText = await readText(res);
       if (res.status === 404) {
-        const servedModel = parseServedModelHint(errText);
-        const canOmitModel = /leave "model" out/i.test(errText);
-        if ((servedModel && servedModel !== model) || canOmitModel) {
-          res = await postForm(servedModel ?? null);
+        const hint = resolveServedModelRetry(errText, model);
+        if (hint.retry) {
+          res = await postForm(hint.model);
           if (!res.ok) {
-            errText = typeof res.text === 'function' ? await res.text() : '';
+            errText = await readText(res);
           }
         }
       }

@@ -3,6 +3,7 @@ import {
   ASMR_TAG_PRESETS,
   getEngineProfile,
   resolveEngine,
+  resolveServedModelRetry,
   resolveServerForEngine,
 } from '../lib/engines.mjs';
 
@@ -61,5 +62,53 @@ describe('engines registry', () => {
     expect(resolveServerForEngine('openai-compat', {}, { server: 'http://def' })).toBe(
       'http://def'
     );
+  });
+
+  test('parses speech.cpp 404 model hints from JSON, truncated JSON, and plain text', () => {
+    const jsonNested = JSON.stringify({
+      error: {
+        message:
+          'The model "qwen3-asr-0.6b" is not served here; this server serves "Qwen3-ASR-0.6B". Name it in "model" or leave "model" out.',
+      },
+    });
+    expect(resolveServedModelRetry(jsonNested, 'qwen3-asr-0.6b')).toEqual({
+      retry: true,
+      model: 'Qwen3-ASR-0.6B',
+    });
+
+    const jsonFlat = JSON.stringify({
+      message: 'this server serves "Haas-ja-v1.5".',
+    });
+    expect(resolveServedModelRetry(jsonFlat, 'haas-ja-v1.5')).toEqual({
+      retry: true,
+      model: 'Haas-ja-v1.5',
+    });
+
+    expect(
+      resolveServedModelRetry('{truncated "this server serves \\"Qwen3-ASR-0.6B\\""', 'qwen3')
+    ).toEqual({
+      retry: true,
+      model: 'Qwen3-ASR-0.6B',
+    });
+
+    expect(resolveServedModelRetry('You may leave "model" out.', 'qwen3')).toEqual({
+      retry: true,
+      model: null,
+    });
+    expect(resolveServedModelRetry('You may leave "model" out.', null)).toEqual({
+      retry: false,
+      model: null,
+    });
+    expect(
+      resolveServedModelRetry('this server serves "Qwen3-ASR-0.6B"', 'Qwen3-ASR-0.6B')
+    ).toEqual({ retry: false, model: null });
+    expect(resolveServedModelRetry('{"error":{"code":404}}', 'qwen3')).toEqual({
+      retry: false,
+      model: null,
+    });
+    expect(resolveServedModelRetry('route not found', 'qwen3')).toEqual({
+      retry: false,
+      model: null,
+    });
   });
 });

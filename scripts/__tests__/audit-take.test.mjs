@@ -361,7 +361,12 @@ describe('auditTake and auditTarget', () => {
         ok: false,
         status: 404,
         text: async () =>
-          'The model "qwen3-asr-0.6b" is not served here; this server serves "Qwen3-ASR-0.6B". Name it in "model" or leave "model" out.',
+          JSON.stringify({
+            error: {
+              message:
+                'The model "qwen3-asr-0.6b" is not served here; this server serves "Qwen3-ASR-0.6B". Name it in "model" or leave "model" out.',
+            },
+          }),
       })
       .mockResolvedValueOnce({
         ok: true,

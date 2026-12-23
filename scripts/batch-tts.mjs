@@ -11,7 +11,12 @@ import path from 'node:path';
 import { auditTake } from './audit-take.mjs';
 import { execFileAsync, parseArgs, runIfMain } from './lib/cli.mjs';
 import { synthesizeElevenLabs } from './lib/elevenlabs.mjs';
-import { getEngineProfile, resolveEngine, resolveServerForEngine } from './lib/engines.mjs';
+import {
+  getEngineProfile,
+  resolveEngine,
+  resolveServedModelRetry,
+  resolveServerForEngine,
+} from './lib/engines.mjs';
 import { detectLanguage } from './lib/text-norm.mjs';
 import { encodeWav, parseWav, trimTail } from './lib/wav.mjs';
 
@@ -340,13 +345,11 @@ export async function synthesizeAttempt(merged, seed, outPath, ctx, deps = {}) {
     if (!res.ok) {
       let errText = await readErrorText(res);
       if (res.status === 404) {
-        const servedMatch = String(errText).match(/this server serves "([^"]+)"/i);
-        const servedModel = servedMatch ? servedMatch[1] : null;
-        const canOmitModel = /leave "model" out/i.test(errText);
-        if ((servedModel && servedModel !== payload.model) || (canOmitModel && payload.model)) {
+        const hint = resolveServedModelRetry(errText, payload.model);
+        if (hint.retry) {
           const retryPayload = { ...payload };
-          if (servedModel) {
-            retryPayload.model = servedModel;
+          if (hint.model) {
+            retryPayload.model = hint.model;
           } else {
             delete retryPayload.model;
           }
